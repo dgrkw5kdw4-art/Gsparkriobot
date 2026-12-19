@@ -1,0 +1,1000 @@
+'use strict';
+
+/**
+ * 로컬 자체 점검 스크립트 (외부 패키지 없음)
+ *
+ *   npm test    (= node test/local-test.js)
+ *
+ * 하는 일
+ *   - 가짜 OpenAI 서버 · 가짜 Gemini 서버 · 가짜 카카오 콜백 수신 서버를 띄운다.
+ *   - 진짜 server.js 를 임시 가게 정보 파일로 띄운다.
+ *   - /health, 동기 응답, 콜백(useCallback) 응답, LLM 오류 처리, 잘못된 JSON 등을 확인한다.
+ *   - Gemini(기본) · OpenAI(대안) · LLM_PROVIDER 선택까지 각각 확인한다.
+ *   - 실제 AI 키 없이도 전부 돌아간다.
+ */
+
+const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const ROOT = path.join(__dirname, '..');
+const ORIGINAL_DATA = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'store-info.json'), 'utf8'));
+
+// --- 가짜 OpenAI -----------------------------------------------------------
+
+const mockOpenAI = {
+  calls: [],
+  fail: false,
+};
+
+const openaiServer = http.createServer((req, res) => {
+  let raw = '';
+  req.on('data', (chunk) => (raw += chunk));
+  req.on('end', () => {
+    if (req.url !== '/v1/chat/completions') {
+      res.writeHead(404).end('not found');
+      return;
+    }
+    if (mockOpenAI.fail) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'mock failure' } }));
+      return;
+    }
+    let body = {};
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      // 무시
+    }
+    mockOpenAI.calls.push(body);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: '네, 크림 떡볶이는 이번 주 수요일부터 일요일까지 매일 11시에 시작합니다.',
+            },
+          },
+        ],
+      }),
+    );
+  });
+});
+
+// --- 가짜 Gemini -----------------------------------------------------------
+
+const mockGemini = {
+  calls: [],
+  fail: false,
+};
+
+const GEMINI_TEST_KEY = 'gemini-test-key-not-real';
+const GEMINI_ANSWER = '네, 크림 떡볶이는 이번 주 수요일부터 일요일까지 매일 11시에 시작합니다.';
+
+const geminiServer = http.createServer((req, res) => {
+  let raw = '';
+  req.on('data', (chunk) => (raw += chunk));
+  req.on('end', () => {
+    const url = req.url || '';
+    if (!/^\/v1beta\/models\/[^/:]+:generateContent$/.test(url)) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 404, message: 'not found', status: 'NOT_FOUND' } }));
+      return;
+    }
+    if (req.headers['x-goog-api-key'] !== GEMINI_TEST_KEY) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 401, message: 'API key not valid', status: 'UNAUTHENTICATED' } }));
+      return;
+    }
+    if (mockGemini.fail) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 500, message: 'mock failure', status: 'INTERNAL' } }));
+      return;
+    }
+    let body = {};
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      // 무시
+    }
+    mockGemini.calls.push({ url, headers: req.headers, body });
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        candidates: [
+          {
+            content: { role: 'model', parts: [{ text: GEMINI_ANSWER }] },
+            finishReason: 'STOP',
+          },
+        ],
+        usageMetadata: { promptTokenCount: 1234, candidatesTokenCount: 45, totalTokenCount: 1279 },
+      }),
+    );
+  });
+});
+
+// --- 가짜 카카오 콜백 수신기 ------------------------------------------------
+
+const callbackBodies = [];
+const callbackWaiters = [];
+
+const callbackServer = http.createServer((req, res) => {
+  let raw = '';
+  req.on('data', (chunk) => (raw += chunk));
+  req.on('end', () => {
+    let body = null;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      body = { parseError: true, raw };
+    }
+    callbackBodies.push({ url: req.url, body });
+    while (callbackWaiters.length) callbackWaiters.shift()(body);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ taskId: 'test-task', status: 'SUCCESS', message: 'ok', timestamp: Date.now() }));
+  });
+});
+
+function nextCallback(timeoutMs = 4000) {
+  if (callbackBodies.length) {
+    const item = callbackBodies.shift();
+    return Promise.resolve(item.body);
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('콜백이 오지 않았습니다 (timeout)')), timeoutMs);
+    callbackWaiters.push((body) => {
+      clearTimeout(timer);
+      callbackBodies.shift();
+      resolve(body);
+    });
+  });
+}
+
+// --- 확인 도구 --------------------------------------------------------------
+
+let passed = 0;
+const failures = [];
+
+function check(name, condition, detail) {
+  if (condition) {
+    passed += 1;
+    console.log(`  ✓ ${name}`);
+  } else {
+    failures.push({ name, detail });
+    console.log(`  ✗ ${name}${detail ? ` — ${detail}` : ''}`);
+  }
+}
+
+function section(title) {
+  console.log(`\n${title}`);
+}
+
+const isTemplate = (body) =>
+  body && body.version === '2.0' && body.template && Array.isArray(body.template.outputs) && body.template.outputs.length > 0;
+
+const hasQuickRepliesOk = (body) => {
+  const replies = body?.template?.quickReplies;
+  if (replies === undefined) return true;
+  return Array.isArray(replies) && replies.length <= 10 && replies.every((r) => r.label && r.action);
+};
+
+function firstOutputType(body) {
+  const output = body?.template?.outputs?.[0];
+  if (!output) return 'none';
+  return Object.keys(output)[0];
+}
+
+// --- 실행 -------------------------------------------------------------------
+
+async function main() {
+  await listen(openaiServer, 0);
+  await listen(geminiServer, 0);
+  await listen(callbackServer, 0);
+
+  const openaiPort = openaiServer.address().port;
+  const geminiPort = geminiServer.address().port;
+  const callbackPort = callbackServer.address().port;
+
+  // 테스트용 가게 정보: 실제 오픈채팅 URL 을 넣어 카드/버튼 경로까지 확인한다.
+  // 행사 내용은 실제 data 파일과 무관하게 고정 fixture 를 써서, 사용자가 매주 행사를
+  // 바꿔 넣어도 테스트가 흔들리지 않게 한다.
+  const TEST_EVENT = {
+    id: 'test-week',
+    weekLabel: '12월 1주차',
+    title: '테스트 단독 행사',
+    dateRange: '12월 2일(수) ~ 12월 7일(일)',
+    time: '매일 11:00 ~ 18:00',
+    summary: '테스트용 행사 안내 문구입니다.',
+    price: '테스트 상품 1개 3,900원',
+    perks: ['테스트 혜택 안내'],
+    notes: '',
+    imageUrl: '',
+    isActive: true,
+  };
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kakao-bot-test-'));
+  const tempDataFile = path.join(tempDir, 'store-info.json');
+  const testData = JSON.parse(JSON.stringify(ORIGINAL_DATA));
+  testData.reservation.openChatUrl = 'https://open.kakao.com/o/testRoomA1';
+  testData.events = [TEST_EVENT];
+  fs.writeFileSync(tempDataFile, JSON.stringify(testData, null, 2));
+
+  const baseEnv = {
+    STORE_INFO_FILE: tempDataFile,
+    LLM_TIMEOUT_MS: '3000',
+    SYNC_LLM_TIMEOUT_MS: '3000',
+    RATE_LIMIT_PER_MIN: '100',
+    OPENAI_BASE_URL: `http://127.0.0.1:${openaiPort}/v1`,
+    GEMINI_BASE_URL: `http://127.0.0.1:${geminiPort}/v1beta`,
+  };
+
+  // 기본 인스턴스 — OpenAI 키만 둔 기존 구성 (OpenAI 테스트 전체가 이 인스턴스를 쓴다)
+  const openaiApp = loadServerWith({
+    ...baseEnv,
+    OPENAI_API_KEY: 'sk-test-key-not-real',
+    OPENAI_MODEL: 'gpt-4o-mini',
+  });
+  const { buildLocalTemplate, buildSystemPrompt } = openaiApp;
+
+  const server = http.createServer(openaiApp.app);
+  await listen(server, 0);
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const extraServers = [];
+
+  const post = (body, { raw = false } = {}) =>
+    fetch(`${base}/kakao/skill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: raw ? body : JSON.stringify(body),
+    });
+
+  const postTo = (target, body, { raw = false } = {}) =>
+    fetch(`${target}/kakao/skill`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: raw ? body : JSON.stringify(body),
+    });
+
+  /** 새 환경변수로 server.js 를 다시 불러와 별도 인스턴스로 띄운다. */
+  const startInstance = async (env) => {
+    const mod = loadServerWith({ ...baseEnv, ...env });
+    const instance = http.createServer(mod.app);
+    await listen(instance, 0);
+    extraServers.push(instance);
+    return { mod, base: `http://127.0.0.1:${instance.address().port}` };
+  };
+
+  try {
+    // ---------------------------------------------------------------- /health
+    section('1. 헬스체크 (GET /health)');
+    {
+      const res = await fetch(`${base}/health`);
+      const body = await res.json();
+      check('HTTP 200', res.status === 200, `status=${res.status}`);
+      check('status=ok', body.status === 'ok');
+      check('LLM 설정 표시', body.llm?.configured === true && body.llm?.model === 'gpt-4o-mini');
+      check('LLM 제공자 표시', body.llm?.provider === 'openai', `provider=${body.llm?.provider}`);
+      check('활성 행사 수 1개', body.activeEvents === 1, `activeEvents=${body.activeEvents}`);
+      check('가게 이름 표시', body.store === testData.store.name, `store=${body.store}`);
+    }
+
+    // ------------------------------------------------------------ 동기: 행사
+    section('2. 동기 응답 — "이번 주 행사" (LLM 미사용)');
+    {
+      const before = mockOpenAI.calls.length;
+      const res = await post({
+        userRequest: {
+          utterance: '이번 주 행사',
+          user: { id: 'user-sync-event', type: 'botUserKey', properties: { botUserKey: 'user-sync-event' } },
+          block: { id: 'b1', name: '폴백 블록' },
+          lang: 'ko',
+          timezone: 'Asia/Seoul',
+        },
+      });
+      const body = await res.json();
+      check('HTTP 200', res.status === 200);
+      check('v2.0 template 응답', isTemplate(body));
+      check('useCallback 없음(즉시 응답)', body.useCallback === undefined);
+      check(
+        '카드형 말풍선 포함',
+        body.template.outputs.some((output) => ['textCard', 'basicCard', 'listCard'].includes(Object.keys(output)[0])),
+        body.template.outputs.map((output) => Object.keys(output)[0]).join(','),
+      );
+      check('빠른 메뉴 버튼 포함', hasQuickRepliesOk(body) && body.template.quickReplies?.length > 0);
+      check('OpenAI 호출 없음', mockOpenAI.calls.length === before, `calls=${mockOpenAI.calls.length - before}`);
+      const text = JSON.stringify(body);
+      check('행사 날짜 포함', text.includes(TEST_EVENT.dateRange));
+      check('행사 가격 포함', text.includes(TEST_EVENT.price));
+      check('사전예약 링크 버튼 포함', text.includes('https://open.kakao.com/o/testRoomA1'));
+    }
+
+    // ------------------------------------------------------- 동기: 사전예약
+    section('3. 동기 응답 — "사전예약" (텍스트 카드 + 링크 버튼)');
+    {
+      const res = await post({ userRequest: { utterance: '사전예약 할 수 있어요?', user: { id: 'user-sync-reserve' } } });
+      const body = await res.json();
+      const card = body?.template?.outputs?.find((o) => o.textCard)?.textCard;
+      check('HTTP 200 · v2.0', res.status === 200 && isTemplate(body));
+      check('textCard 사용', Boolean(card), firstOutputType(body));
+      check('webLink 버튼에 오픈채팅 URL', card?.buttons?.some((b) => b.action === 'webLink' && b.webLinkUrl.includes('open.kakao.com')));
+      check('예약 절차 안내 포함', JSON.stringify(body).includes('오픈채팅방에 입장'));
+    }
+
+    // ------------------------------------------------- 동기: 영업시간 / FAQ
+    section('4. 동기 응답 — 영업시간 · FAQ');
+    {
+      const hours = await (await post({ userRequest: { utterance: '몇 시에 문 열어요?', user: { id: 'u-hours' } } })).json();
+      check('영업시간 안내', JSON.stringify(hours).includes(testData.store.hours));
+      check('영업시간 응답에 가게 이름', JSON.stringify(hours).includes(testData.store.name));
+
+      const faqItem = (testData.faq || []).find((item) => (item.keywords || []).includes('품절'));
+      const faq = await (await post({ userRequest: { utterance: '품절되면 어떻게 되나요?', user: { id: 'u-faq' } } })).json();
+      check('FAQ 항목 존재(품절)', Boolean(faqItem) && Boolean(faqItem.a));
+      check('FAQ 매칭 응답', Boolean(faqItem) && JSON.stringify(faq).includes(faqItem.a.slice(0, 20)));
+      check('FAQ 는 LLM 없이 응답', isTemplate(faq) && firstOutputType(faq) === 'simpleText');
+    }
+
+    // ------------------------------------- 콜백 있어도 정해진 질문은 즉시 응답
+    section('5. 콜백(callbackUrl)이 있어도 빠른 메뉴는 즉시 응답');
+    {
+      const res = await post({
+        userRequest: { utterance: '위치가 어디예요?', user: { id: 'u-cb-local' }, callbackUrl: `http://127.0.0.1:${callbackPort}/cb` },
+      });
+      const body = await res.json();
+      check('useCallback 없이 바로 응답', body.useCallback === undefined && isTemplate(body));
+      check('주소 포함', JSON.stringify(body).includes(testData.store.address));
+    }
+
+    // ------------------------------------------------- 자유 질문 + 콜백 흐름
+    section('6. 자유 질문 + 콜백 — 즉시 useCallback, 이후 callbackUrl 로 최종 답변');
+    {
+      const before = mockOpenAI.calls.length;
+      const res = await post({
+        userRequest: {
+          utterance: '요즘 인기 있는 메뉴가 뭐예요?',
+          user: { id: 'u-cb-llm' },
+          callbackUrl: `http://127.0.0.1:${callbackPort}/callback/abc123`,
+        },
+      });
+      const body = await res.json();
+      check('즉시 응답이 useCallback:true', body.version === '2.0' && body.useCallback === true);
+      check('대기 문구를 data.text 로 전달', typeof body.data?.text === 'string' && body.data.text.length > 0);
+      check('즉시 응답에는 template 없음', body.template === undefined);
+
+      const callback = await nextCallback();
+      check('콜백 도착', Boolean(callback) && !callback.parseError);
+      check('콜백도 v2.0 template 규격', isTemplate(callback));
+      check('콜백 first output = simpleText', firstOutputType(callback) === 'simpleText', firstOutputType(callback));
+      check('콜백에 LLM 답변 포함', JSON.stringify(callback).includes('크림 떡볶이'));
+      check('콜백에 빠른 메뉴 포함', hasQuickRepliesOk(callback) && callback.template.quickReplies?.length > 0);
+      check('OpenAI 1회 호출', mockOpenAI.calls.length === before + 1);
+      check('모델명 전달', mockOpenAI.calls.at(-1)?.model === 'gpt-4o-mini');
+      check('시스템 프롬프트에 가게 정보 포함', JSON.stringify(mockOpenAI.calls.at(-1)?.messages?.[0]).includes(testData.store.name));
+    }
+
+    // ------------------------------------- 같은 손님의 대화 기억이 다음 요청에
+    section('7. 대화 기억 — 같은 손님의 이전 질문이 다음 요청에 포함');
+    {
+      const lastCall = mockOpenAI.calls.at(-1);
+      const res = await post({ userRequest: { utterance: '그럼 양이 많아요?', user: { id: 'u-cb-llm' }, callbackUrl: `http://127.0.0.1:${callbackPort}/cb` } });
+      const body = await res.json();
+      check('useCallback 응답', body.useCallback === true);
+      const callback = await nextCallback();
+      check('콜백 정상', isTemplate(callback));
+      const messages = mockOpenAI.calls.at(-1)?.messages || [];
+      check('이전 질문이 대화에 남아 있음', JSON.stringify(messages).includes('요즘 인기 있는 메뉴'));
+      check('이전 답변도 기억', JSON.stringify(messages).includes('11시에 시작'));
+      check('이번 질문이 마지막 메시지', messages.at(-1)?.content === '그럼 양이 많아요?');
+      check('첫 호출보다 메시지가 많음', messages.length > (lastCall?.messages?.length || 0));
+    }
+
+    // ------------------------------------------- 콜백 없는 자유 질문(동기 LLM)
+    section('8. 콜백 없는 자유 질문 — 5초 안에 동기 응답');
+    {
+      const res = await post({ userRequest: { utterance: '매운 게 싫은데 괜찮은 메뉴 있을까요?', user: { id: 'u-sync-llm' } } });
+      const body = await res.json();
+      check('HTTP 200 · v2.0', res.status === 200 && isTemplate(body));
+      check('simpleText 답변', firstOutputType(body) === 'simpleText');
+      check('LLM 답변 포함', JSON.stringify(body).includes('크림 떡볶이'));
+    }
+
+    // ------------------------------------------------------ LLM 실패 시 콜백
+    section('9. AI 오류 시 — 콜백으로 안내문 전송');
+    {
+      mockOpenAI.fail = true;
+      const res = await post({
+        userRequest: { utterance: '오늘 재고 있나요?', user: { id: 'u-llm-fail' }, callbackUrl: `http://127.0.0.1:${callbackPort}/cb` },
+      });
+      const body = await res.json();
+      check('즉시 useCallback 응답', body.useCallback === true);
+      const callback = await nextCallback();
+      check('오류 안내 콜백 도착', isTemplate(callback));
+      check('안내문 + 매장 전화번호', JSON.stringify(callback).includes(testData.store.phone));
+      mockOpenAI.fail = false;
+    }
+
+    // ------------------------------------------------ 잘못된 JSON / 없는 경로
+    section('10. 예외 처리');
+    {
+      const bad = await post('{ this is not json', { raw: true });
+      const badBody = await bad.json();
+      check('잘못된 JSON → 400 + v2.0 형식', bad.status === 400 && badBody.version === '2.0');
+
+      const notFound = await fetch(`${base}/nope`);
+      check('없는 경로 → 404', notFound.status === 404);
+    }
+
+    // -------------------------------- JSON 문법 오류가 나도 마지막 정상 정보로 응답
+    section('11. store-info.json 문법 오류 복원력');
+    {
+      fs.writeFileSync(tempDataFile, '{ "store": { "name": '); // 일부러 깨뜨림
+      await new Promise((resolve) => setTimeout(resolve, 20)); // mtime 갱신 여유
+      const res = await post({ userRequest: { utterance: '영업시간', user: { id: 'u-broken-data' } } });
+      const body = await res.json();
+      check('깨진 JSON 이어도 200 응답', res.status === 200 && isTemplate(body));
+      check('직전 정상 정보 사용', JSON.stringify(body).includes(testData.store.hours));
+      fs.writeFileSync(tempDataFile, JSON.stringify(testData, null, 2)); // 복구
+    }
+
+    // --------------------------------------- 예시 URL 이 남아 있으면 안내문으로
+    section('12. 예시 URL(REPLACE_) 동작 — 예약 링크 미설정 안내');
+    {
+      const exampleData = JSON.parse(JSON.stringify(ORIGINAL_DATA));
+      exampleData.reservation.openChatUrl = 'https://open.kakao.com/o/REPLACE_WITH_YOUR_OPENCHAT_URL';
+      const template = buildLocalTemplate(exampleData, '사전예약');
+      const text = JSON.stringify(template);
+      check('예시 URL(REPLACE_)은 링크로 쓰지 않음', !text.includes('REPLACE_WITH_YOUR_OPENCHAT_URL'));
+      check('링크 미설정 안내 문구', text.includes('사전예약 링크가 열려 있지 않아요'));
+
+      const real = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '사전예약'));
+      check(
+        '실제 data 파일의 오픈채팅 URL 이 버튼으로 나감',
+        real.includes(ORIGINAL_DATA.reservation.openChatUrl) && !real.includes('링크가 열려 있지 않아요'),
+      );
+    }
+
+    // ------------------------------------------- 실제 data 파일의 점포 정보 점검
+    section('13. data/store-info.json 실제 점포 정보 점검');
+    {
+      const store = ORIGINAL_DATA.store || {};
+      check('점포명 반영', store.name === 'GS더프레시 잠실파크리오점', `name=${store.name}`);
+      check('사전예약 오픈채팅 URL 반영', ORIGINAL_DATA.reservation?.openChatUrl === 'https://open.kakao.com/o/gNIVL5lh');
+      check('주소 채워짐', Boolean(store.address) && store.address.includes('올림픽로35길 10'), `address=${store.address}`);
+      check('영업시간 채워짐', Boolean(store.hours), `hours=${store.hours}`);
+      check('영업시간 10:00 ~ 22:00 반영', store.hours === '매일 10:00 ~ 22:00', `hours=${store.hours}`);
+      check('대표 전화번호 채워짐', /^0\d{1,2}-\d{3,4}-\d{4}$/.test(String(store.phone || '')), `phone=${store.phone}`);
+      check('지도 링크 https', /^https:\/\//.test(String(store.mapUrl || '')), `mapUrl=${store.mapUrl}`);
+      check(
+        '예시 점포명(행복김밥) 잔여 없음',
+        !JSON.stringify(ORIGINAL_DATA).includes('행복김밥'),
+      );
+      check(
+        '이번 주 행사 항목 1건',
+        Array.isArray(ORIGINAL_DATA.events) && ORIGINAL_DATA.events.length === 1,
+        `events=${(ORIGINAL_DATA.events || []).length}`,
+      );
+      check(
+        '행사 항목에 채울 자리(dateRange·price) 존재',
+        ORIGINAL_DATA.events?.[0] && 'dateRange' in ORIGINAL_DATA.events[0] && 'price' in ORIGINAL_DATA.events[0],
+      );
+    }
+
+    // ------------------------- 실제 data: 잠실파크리오점 단독행사 (12/16~12/22 전단 10품목)
+    section('14. 실제 행사 데이터 — 잠실파크리오점 단독행사 2026.12.16~12.22 10품목');
+    {
+      const event = (ORIGINAL_DATA.events || [])[0] || {};
+      const items = Array.isArray(event.items) ? event.items : [];
+
+      check('행사 제목', event.title === '잠실파크리오점 단독행사', `title=${event.title}`);
+      check('행사 기간 2026.12.16 ~ 12.22', event.dateRange === '2026.12.16 ~ 12.22', `dateRange=${event.dateRange}`);
+      check('요일 표기 없이 기간만', !/[월화수목금토일]/.test(event.dateRange || ''), `dateRange=${event.dateRange}`);
+      check('전단 품목 10개', items.length === 10, `items=${items.length}`);
+      check('전단 품목 이름 중복 없음', new Set(items.map((item) => item.name)).size === items.length);
+      check(
+        '카테고리별 2·2·4·2개',
+        ['채소', '과일', '축산', '수산'].map((category) => items.filter((item) => item.category === category).length).join(',') ===
+          '2,2,4,2',
+        items.map((item) => item.category).join(','),
+      );
+      check(
+        '카드결제 조건(삼성·신한·농협·롯데·BC·GS Pay 1,000원 할인, 딸기 팝 포함 3,000원 추가 할인, 비씨카드 제외 표기)',
+        /삼성/.test(event.payment?.card || '') &&
+          /신한/.test(event.payment?.card || '') &&
+          /농협/.test(event.payment?.card || '') &&
+          /롯데/.test(event.payment?.card || '') &&
+          /BC/.test(event.payment?.card || '') &&
+          /GS ?Pay/.test(event.payment?.card || '') &&
+          /1,000원 할인/.test(event.payment?.card || '') &&
+          /딸기/.test(event.payment?.card || '') &&
+          /팝/.test(event.payment?.card || '') &&
+          /3,000원 추가 할인/.test(event.payment?.card || '') &&
+          /비씨카드 제외/.test(event.payment?.card || ''),
+        `card=${event.payment?.card}`,
+      );
+      check('GS ALL 멤버십 적립 조건', /GS ALL 멤버십/.test(event.payment?.membership || ''), `membership=${event.payment?.membership}`);
+      check('유의사항 조기 품절', /조기 품절/.test(event.notes || ''), `notes=${event.notes}`);
+      check(
+        '최대 7,000원 할인(완도전복(중) 12,900원 → 5,900원)',
+        /7,000원/.test(event.price || '') && /완도전복/.test(event.price || '') && /5,900원/.test(event.price || ''),
+        `price=${event.price}`,
+      );
+
+      const abalone = items.find((item) => /완도전복/.test(item.name)) || {};
+      check('완도전복 12/17~12/20 한정', /12\/17~\s?12\/20/.test(abalone.period || ''), `period=${abalone.period}`);
+
+      const incomplete = items.filter(
+        (item) => !item.category || !item.name || !item.spec || !item.originalPrice || !item.salePrice || !item.condition,
+      );
+      check('품목마다 이름·규격·정가·행사가·결제조건', incomplete.length === 0, incomplete.map((item) => item.name).join(','));
+
+      // 전단에 적힌 값 그대로인지 (이름|규격|정가|행사가|결제조건|추가 표기|적용 기간)
+      const priceTable = items
+        .map(
+          (item) =>
+            `${item.name}|${item.spec}|${item.originalPrice}|${item.salePrice}|${item.condition}|${item.note || ''}|${item.period || ''}`,
+        )
+        .join('\n');
+      const expectedTable = [
+        '무침한시금치|400g/팩|4,980원|2,980원|행사카드 결제 시 혜택가 1,980원||',
+        '영암 호박고구마|1.5kg/박스|6,900원|5,900원|단독행사가||',
+        '국산)모두의사과|4~7입/봉|7,900원|6,900원|단독행사가||',
+        '호주와규)꾸리살스테이크|200g|9,900원|7,900원|단독행사가|100g당 3,950원|',
+        '자유방목)호주 청정우 안창살 구이용|200g|9,900원|7,900원|단독행사가|100g당 3,950원|',
+        '나이스)시즈닝부채살스테이크|180g|8,900원|6,900원|GS ALL 멤버십 적립 시 혜택가 5,900원|100g당 3,278원|',
+        '나이스)시즈닝척아이스테이크|180g|8,900원|6,900원|GS ALL 멤버십 적립 시 혜택가 5,900원|100g당 3,278원|',
+        '포장)완도전복(중)|8마리/팩|12,900원|5,900원|최종가격 5,900원||12/17~12/20 한정',
+        '노르웨이 생연어 필렛|200g|10,900원|7,900원|GS ALL 멤버십 적립 시 혜택가 6,900원||',
+        '국산 신선특별시)특별한딸기|500g/팩|11,900원|11,900원|행사카드(삼성·신한·농협·롯데·팝·GS Pay, 비씨카드 제외) 결제 시 3,000원 추가 할인 최종혜택가 8,900원|주말(12/19~12/20) 단 이틀간 행사카드(삼성·신한·농협·롯데·팝·GS Pay, 비씨카드 제외) 결제 시 최종혜택가 7,900원|',
+      ].join('\n');
+      check('전단 10품목 규격·가격·결제조건 일치', priceTable === expectedTable, priceTable);
+
+      // "이번 주 행사" 응답 — 카드(400자) + 품목 전체 말풍선(950자)
+      const template = buildLocalTemplate(ORIGINAL_DATA, '이번 주 행사');
+      const card =
+        template.outputs.find((output) => output.textCard)?.textCard ||
+        template.outputs.find((output) => output.basicCard)?.basicCard;
+      const description = card?.description || '';
+      check('이번 주 행사 카드 존재', Boolean(card));
+      check('카드 제목 규격(50자)', (card?.title || '').length <= 50, `len=${(card?.title || '').length}`);
+      check('카드 설명 400자 이내', description.length <= 400, `len=${description.length}`);
+      check('카드 설명 잘리지 않음', !description.includes('…'));
+      check('카드에 행사 기간', description.includes('2026.12.16 ~ 12.22'));
+      check('카드에 결제 조건 요약', description.includes('카드결제') && description.includes('GS ALL 멤버십'));
+      check('카드에 전복 한정 기간', description.includes('12/17~12/20'));
+
+      const listText =
+        template.outputs
+          .filter((output) => output.simpleText)
+          .map((output) => output.simpleText.text)
+          .find((text) => text.includes('품목 10개')) || '';
+      check('품목 전체 말풍선 포함', listText.includes('품목 10개'), `outputs=${template.outputs.length}`);
+      check('품목 말풍선 950자 이내', listText.length <= 950, `len=${listText.length}`);
+      check(
+        '10개 품목 이름 모두 포함',
+        items.every((item) => listText.includes(item.name)),
+        items.filter((item) => !listText.includes(item.name)).map((item) => item.name).join(','),
+      );
+      check(
+        '10개 행사가 모두 포함',
+        items.every((item) => listText.includes(item.salePrice)),
+        items.filter((item) => !listText.includes(item.salePrice)).map((item) => item.name).join(','),
+      );
+      check(
+        '혜택가·100g당 가격 포함',
+        ['1,980원', '최종가격 5,900원', '3,000원 추가 할인', '최종혜택가 8,900원', '최종혜택가 7,900원', '5,900원', '6,900원', '100g당 3,950원', '100g당 3,278원'].every((value) =>
+          listText.includes(value),
+        ),
+      );
+      check('품목 말풍선에 결제 조건', listText.includes('행사카드') && listText.includes('GS ALL 멤버십'));
+      check('품목 말풍선에 조기 품절 안내', listText.includes('조기 품절'));
+
+      // 자유 질문 — 품목 가격·결제 조건
+      const spinach = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '시금치 얼마야?'));
+      check('"시금치" → 4,980원 → 2,980원', spinach.includes('4,980원') && spinach.includes('2,980원'));
+      check('"시금치" → 카드결제 혜택가 1,980원', spinach.includes('1,980원'));
+      check('"시금치" → 1,000원 할인 카드 안내', spinach.includes('1,000원 할인') && spinach.includes('비씨카드 제외'));
+
+      const abaloneAnswer = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '전복 얼마야?'));
+      check('"전복" → 12,900원 → 5,900원', abaloneAnswer.includes('12,900원') && abaloneAnswer.includes('5,900원'));
+      check('"전복" → 최종가격 5,900원 · 1,900원 표기 없음', abaloneAnswer.includes('최종가격 5,900원') && !abaloneAnswer.includes('1,900원'));
+      check('"전복" → 12/17~12/20 한정 안내', abaloneAnswer.includes('12/17~12/20 한정'));
+
+      const salmon = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '연어 얼마예요?'));
+      check('"연어" → 10,900원 → 7,900원', salmon.includes('10,900원') && salmon.includes('7,900원'));
+      check('"연어" → 멤버십 혜택가 6,900원', salmon.includes('혜택가 6,900원'));
+
+      const chuck = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '척아이 얼마야?'));
+      check('"척아이" → 8,900원 → 6,900원', chuck.includes('8,900원') && chuck.includes('6,900원'));
+      check('"척아이" → 100g당 3,278원', chuck.includes('100g당 3,278원'));
+
+      const berry = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '딸기 얼마야?'));
+      check('"딸기" → 행사매가 11,900원 · 최종혜택가 8,900원', berry.includes('11,900원') && berry.includes('8,900원'));
+      check('"딸기" → 3,000원 추가 할인', berry.includes('3,000원 추가 할인'));
+      check(
+        '"딸기" → 할인 카드 6종(삼성·신한·농협·롯데·팝·GS Pay) · 비씨카드 제외',
+        ['삼성', '신한', '농협', '롯데', '팝', 'GS Pay'].every((card) => berry.includes(card)) &&
+          berry.includes('비씨카드 제외'),
+      );
+      check('"딸기" → 옛 12,900원·단독행사가 표기 없음', !berry.includes('12,900원') && !berry.includes('단독행사가'));
+      check(
+        '"딸기" → 주말(12/19~12/20) 단 이틀간 행사카드 결제 시 최종혜택가 7,900원',
+        berry.includes('주말(12/19~12/20) 단 이틀간') && berry.includes('최종혜택가 7,900원'),
+      );
+
+      const goguma = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '고구마 얼마야?'));
+      check('"고구마" → 6,900원 → 5,900원', goguma.includes('6,900원') && goguma.includes('5,900원'));
+
+      const itemList = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '행사 품목'));
+      check('"행사 품목" → 전체 목록', itemList.includes('품목 10개') && itemList.includes('생연어 필렛'));
+
+      // AI 프롬프트 — 품목 전체의 가격·결제 조건이 근거로 들어가는지
+      const prompt = buildSystemPrompt(ORIGINAL_DATA);
+      check(
+        'AI 프롬프트에 10개 행사가',
+        items.every((item) => prompt.includes(item.salePrice)),
+        items.filter((item) => !prompt.includes(item.salePrice)).map((item) => item.name).join(','),
+      );
+      check(
+        'AI 프롬프트에 품목별 결제 조건',
+        items.every((item) => prompt.includes(item.condition)),
+        items.filter((item) => !prompt.includes(item.condition)).map((item) => item.name).join(','),
+      );
+      check('AI 프롬프트에 전복 한정 기간', prompt.includes('12/17~12/20 한정'));
+    }
+
+    // ------------------------- 실제 data: 사전예약 — 12/22 수령 6종 접수 중
+    section('15. 실제 사전예약 데이터 — 12/22 수령 6종 접수 중');
+    {
+      const reservation = ORIGINAL_DATA.reservation || {};
+      const products = Array.isArray(reservation.products) ? reservation.products : [];
+      const previous = reservation.previous || {};
+      const previousProducts = Array.isArray(previous.products) ? previous.products : [];
+
+      check('사전예약 상품 6종', products.length === 6, `products=${products.length}`);
+      check(
+        '접수 기간 12.15 ~ 12.20',
+        /12\.15/.test(reservation.orderPeriod || '') && /12\.20/.test(reservation.orderPeriod || ''),
+        `period=${reservation.orderPeriod}`,
+      );
+      check(
+        '수령일 12.22(화)',
+        /12\.22/.test(reservation.pickupDate || '') && /화/.test(reservation.pickupDate || ''),
+        `pickup=${reservation.pickupDate}`,
+      );
+      check('오픈채팅 URL 유지', reservation.openChatUrl === 'https://open.kakao.com/o/gNIVL5lh', `url=${reservation.openChatUrl}`);
+      check('오픈채팅방 버튼 이름 유지', reservation.buttonLabel === '오픈채팅방 입장', `label=${reservation.buttonLabel}`);
+      check('참여코드 0507 반영', JSON.stringify(reservation).includes('0507'));
+      check(
+        '상품마다 이름·가격',
+        products.every((product) => product.name && /원/.test(product.price || '')),
+        products.filter((product) => !product.name || !/원/.test(product.price || '')).map((product) => product.name).join(','),
+      );
+      check(
+        'GS ALL 멤버십 적립 조건 상품 2종',
+        products.filter((product) => /GS ALL 멤버십/.test(product.price || '')).length === 2,
+        products.filter((product) => /GS ALL 멤버십/.test(product.price || '')).map((product) => product.name).join(','),
+      );
+      check('지난 회차 상품 기록 보존', previousProducts.length === 4, `previous=${previousProducts.length}`);
+      check(
+        '지난 회차 접수·수령일 기록',
+        /12\.02/.test(previous.orderPeriod || '') && /12\.06/.test(previous.orderPeriod || '') && /12\.08/.test(previous.pickupDate || ''),
+        `${previous.orderPeriod} / ${previous.pickupDate}`,
+      );
+      check(
+        '이번 회차 접수·수령 안내',
+        (Array.isArray(reservation.notice) ? reservation.notice : []).some(
+          (line) => /12월 15일/.test(line) && /12월 22일/.test(line),
+        ),
+      );
+      check(
+        '멤버십 적립 조건 안내',
+        (Array.isArray(reservation.notice) ? reservation.notice : []).some((line) => /멤버십/.test(line)),
+      );
+
+      const template = buildLocalTemplate(ORIGINAL_DATA, '사전예약');
+      const card = template.outputs.find((output) => output.textCard)?.textCard;
+      const description = card?.description || '';
+      check('사전예약 카드 존재', Boolean(card));
+      check('사전예약 카드 설명 400자 이내', description.length <= 400, `len=${description.length}`);
+      check('사전예약 카드 잘리지 않음', !description.includes('…'));
+      check('카드에 접수·수령 일정', description.includes('12.15') && description.includes('12.22'));
+      check(
+        '카드에 6종 상품명',
+        products.every((product) => description.includes(product.name)),
+        products.filter((product) => !description.includes(product.name)).map((product) => product.name).join(','),
+      );
+      check(
+        '카드에 상품 가격',
+        ['9,900원', '23,400원', '7,980원', '6,980원', '10,000원'].every((price) => description.includes(price)),
+      );
+      check('카드에 참여코드 0507', description.includes('0507'));
+      check('카드에 끝난 상품 없음', !description.includes('차돌박이'));
+      check(
+        '오픈채팅방 링크 버튼',
+        card?.buttons?.some((button) => button.action === 'webLink' && button.webLinkUrl === reservation.openChatUrl),
+      );
+
+      const guideText = template.outputs.find((output) => output.simpleText)?.simpleText?.text || '';
+      check(
+        '예약 방법·유의사항 말풍선',
+        guideText.includes('오픈채팅방에 입장') && guideText.includes('12월 22일(화) 수령'),
+      );
+      check('말풍선에 참여코드 0507', guideText.includes('0507'));
+      check('말풍선 950자 이내', guideText.length <= 950, `len=${guideText.length}`);
+
+      const prompt = buildSystemPrompt(ORIGINAL_DATA);
+      check(
+        'AI 프롬프트에 6종 상품',
+        products.every((product) => prompt.includes(product.name)),
+        products.filter((product) => !prompt.includes(product.name)).map((product) => product.name).join(','),
+      );
+      check(
+        'AI 프롬프트에 접수·수령 일정',
+        prompt.includes(reservation.orderPeriod) && prompt.includes(reservation.pickupDate),
+      );
+      check('AI 프롬프트에 참여코드 0507', prompt.includes('0507'));
+      check('AI 프롬프트에 끝난 사전예약 상품 미포함', !prompt.includes('차돌박이'));
+
+      // 상품 이름을 콕 집은 질문 — 사전예약가와 일정을 정확히 안내한다
+      const productCases = [
+        ['샤인머스켓 얼마야?', '9,900원'],
+        ['한라봉 얼마야?', '23,400원'],
+        ['마라궈 얼마야?', '7,980원'],
+        ['순대곱창 얼마야?', '7,980원'],
+        ['버터 얼마야?', '6,980원'],
+        ['막창 얼마야?', '10,000원'],
+      ];
+      for (const [utterance, price] of productCases) {
+        const answer = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, utterance));
+        check(`"${utterance}" → ${price}`, answer.includes(price) && answer.includes('12.22'));
+      }
+      const membership = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '한라봉 얼마야?'));
+      check('"한라봉" → GS ALL 멤버십 적립 조건', membership.includes('GS ALL 멤버십'));
+
+      // 상품 이름을 콕 집어도 끝난 회차 상품 가격을 안내하지 않는다
+      const chadol = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '차돌박이 사전예약 얼마야?'));
+      check('"차돌박이" → 옛 사전예약가 30,000원 안내 안 함', !chadol.includes('30,000원'));
+      check('"차돌박이" → 이번 회차 사전예약 카드로 응답', chadol.includes('오픈채팅방 사전예약') && chadol.includes('0507'));
+
+      const sorry = buildLocalTemplate(ORIGINAL_DATA, '불편을 드려 사과드립니다');
+      check('사과(사죄) 표현을 품목으로 오인하지 않음', sorry === null);
+    }
+    // ---------------------------------------------------------------- Gemini
+    let geminiBase = '';
+
+    section('16. Gemini 기본 — 키가 둘 다 있으면 Gemini 우선 · /health 표시 · 요청 포맷');
+    {
+      // GEMINI_MODEL 을 비워 두어 기본값(gemini-3-flash-preview)을 확인한다.
+      const gemini = await startInstance({
+        GEMINI_API_KEY: GEMINI_TEST_KEY,
+        OPENAI_API_KEY: 'sk-test-key-not-real',
+        OPENAI_MODEL: 'gpt-4o-mini',
+      });
+      geminiBase = gemini.base;
+
+      const health = await (await fetch(`${gemini.base}/health`)).json();
+      check('llm.configured=true', health.llm?.configured === true);
+      check(
+        'LLM_PROVIDER 미지정 + 키 둘 다 → provider=gemini',
+        health.llm?.provider === 'gemini',
+        `provider=${health.llm?.provider}`,
+      );
+      check('기본 모델 gemini-3-flash-preview', health.llm?.model === 'gemini-3-flash-preview', `model=${health.llm?.model}`);
+
+      const openaiBefore = mockOpenAI.calls.length;
+      const geminiBefore = mockGemini.calls.length;
+
+      const res = await postTo(gemini.base, {
+        userRequest: {
+          utterance: '요즘 인기 있는 메뉴가 뭐예요?',
+          user: { id: 'u-gemini-cb' },
+          callbackUrl: `http://127.0.0.1:${callbackPort}/callback/gemini1`,
+        },
+      });
+      const body = await res.json();
+      check('즉시 useCallback 응답', body.version === '2.0' && body.useCallback === true);
+      check('대기 문구를 data.text 로 전달', typeof body.data?.text === 'string' && body.data.text.length > 0);
+
+      const callback = await nextCallback();
+      check('콜백 도착', Boolean(callback) && !callback.parseError);
+      check('콜백도 v2.0 template 규격', isTemplate(callback));
+      check('콜백에 Gemini 답변 포함', JSON.stringify(callback).includes('크림 떡볶이'));
+
+      check('Gemini 1회 호출', mockGemini.calls.length === geminiBefore + 1, `calls=${mockGemini.calls.length - geminiBefore}`);
+      check('OpenAI 는 호출하지 않음', mockOpenAI.calls.length === openaiBefore, `calls=${mockOpenAI.calls.length - openaiBefore}`);
+
+      const call = mockGemini.calls.at(-1) || {};
+      check(
+        '모델 경로 /v1beta/models/gemini-3-flash-preview:generateContent',
+        call.url === '/v1beta/models/gemini-3-flash-preview:generateContent',
+        `url=${call.url}`,
+      );
+      check('x-goog-api-key 헤더로 키 전달', call.headers?.['x-goog-api-key'] === GEMINI_TEST_KEY);
+      check(
+        'systemInstruction 에 가게 정보',
+        Array.isArray(call.body?.systemInstruction?.parts) &&
+          call.body.systemInstruction.parts[0].text.includes(testData.store.name),
+      );
+      const contents = call.body?.contents || [];
+      check(
+        'contents 는 user/model 역할만',
+        contents.length > 0 && contents.every((c) => c.role === 'user' || c.role === 'model'),
+        contents.map((c) => c.role).join(','),
+      );
+      check(
+        '마지막 turn = 이번 질문(user)',
+        contents.at(-1)?.role === 'user' && contents.at(-1)?.parts?.[0]?.text === '요즘 인기 있는 메뉴가 뭐예요?',
+      );
+      check('generationConfig 포함', call.body?.generationConfig?.temperature === 0.3);
+      check(
+        'maxOutputTokens 여유 있게(4096) — Gemini 3 생각 토큰 포함해도 안 잘리게',
+        call.body?.generationConfig?.maxOutputTokens >= 2048,
+        `maxOutputTokens=${call.body?.generationConfig?.maxOutputTokens}`,
+      );
+    }
+
+    section('17. Gemini 대화 기억 — 이전 질문·답변을 user/model 로 전달');
+    {
+      const before = mockGemini.calls.length;
+      const res = await postTo(geminiBase, {
+        userRequest: {
+          utterance: '그럼 양이 많아요?',
+          user: { id: 'u-gemini-cb' },
+          callbackUrl: `http://127.0.0.1:${callbackPort}/cb`,
+        },
+      });
+      const body = await res.json();
+      check('useCallback 응답', body.useCallback === true);
+      const callback = await nextCallback();
+      check('콜백 정상', isTemplate(callback));
+      check('Gemini 1회 추가 호출', mockGemini.calls.length === before + 1);
+
+      const contents = mockGemini.calls.at(-1)?.body?.contents || [];
+      check('이전 질문이 대화에 남아 있음', JSON.stringify(contents).includes('요즘 인기 있는 메뉴'));
+      check(
+        '이전 답변이 model 역할로 포함',
+        contents.some((c) => c.role === 'model' && JSON.stringify(c).includes('11시에 시작')),
+        contents.map((c) => c.role).join(','),
+      );
+      check('첫 turn 은 user', contents[0]?.role === 'user', `first=${contents[0]?.role}`);
+      check('마지막 turn 은 이번 질문', contents.at(-1)?.parts?.[0]?.text === '그럼 양이 많아요?');
+    }
+
+    section('18. Gemini 동기 응답 — 콜백 없이 5초 안에 답변');
+    {
+      const res = await postTo(geminiBase, {
+        userRequest: { utterance: '매운 게 싫은데 괜찮은 메뉴 있을까요?', user: { id: 'u-gemini-sync' } },
+      });
+      const body = await res.json();
+      check('HTTP 200 · v2.0', res.status === 200 && isTemplate(body));
+      check('simpleText 답변', firstOutputType(body) === 'simpleText', firstOutputType(body));
+      check('Gemini 답변 포함', JSON.stringify(body).includes('크림 떡볶이'));
+    }
+
+    section('19. Gemini 오류 시 — 콜백으로 안내문 전송');
+    {
+      mockGemini.fail = true;
+      const res = await postTo(geminiBase, {
+        userRequest: { utterance: '오늘 재고 있나요?', user: { id: 'u-gemini-fail' }, callbackUrl: `http://127.0.0.1:${callbackPort}/cb` },
+      });
+      const body = await res.json();
+      check('즉시 useCallback 응답', body.useCallback === true);
+      const callback = await nextCallback();
+      check('오류 안내 콜백 도착', isTemplate(callback));
+      check('안내문 + 매장 전화번호', JSON.stringify(callback).includes(testData.store.phone));
+      mockGemini.fail = false;
+    }
+
+    section('20. LLM_PROVIDER 선택 · 모델 변경 · 키 없음 처리');
+    {
+      const forced = await startInstance({
+        LLM_PROVIDER: 'openai',
+        GEMINI_API_KEY: GEMINI_TEST_KEY,
+        OPENAI_API_KEY: 'sk-test-key-not-real',
+        OPENAI_MODEL: 'gpt-4o-mini',
+      });
+      const forcedHealth = await (await fetch(`${forced.base}/health`)).json();
+      check(
+        'LLM_PROVIDER=openai 이면 OpenAI 선택',
+        forcedHealth.llm?.provider === 'openai' && forcedHealth.llm?.model === 'gpt-4o-mini',
+        `${forcedHealth.llm?.provider}/${forcedHealth.llm?.model}`,
+      );
+
+      const openaiBefore = mockOpenAI.calls.length;
+      const geminiBefore = mockGemini.calls.length;
+      const forcedBody = await (
+        await postTo(forced.base, { userRequest: { utterance: '그럼 양이 많아요?', user: { id: 'u-forced-openai' } } })
+      ).json();
+      check('OpenAI 로 응답', JSON.stringify(forcedBody).includes('크림 떡볶이'));
+      check(
+        'OpenAI 1회 · Gemini 0회 호출',
+        mockOpenAI.calls.length === openaiBefore + 1 && mockGemini.calls.length === geminiBefore,
+        `openai=${mockOpenAI.calls.length - openaiBefore} gemini=${mockGemini.calls.length - geminiBefore}`,
+      );
+
+      const lite = await startInstance({ GEMINI_API_KEY: GEMINI_TEST_KEY, GEMINI_MODEL: 'gemini-3.5-flash-lite' });
+      const liteHealth = await (await fetch(`${lite.base}/health`)).json();
+      check(
+        'GEMINI_MODEL 변경이 /health 에 반영',
+        liteHealth.llm?.provider === 'gemini' && liteHealth.llm?.model === 'gemini-3.5-flash-lite',
+        `${liteHealth.llm?.provider}/${liteHealth.llm?.model}`,
+      );
+      await postTo(lite.base, { userRequest: { utterance: '오늘 날씨 어때요?', user: { id: 'u-lite' } } });
+      check(
+        '변경한 모델 경로로 호출',
+        mockGemini.calls.at(-1)?.url === '/v1beta/models/gemini-3.5-flash-lite:generateContent',
+        `url=${mockGemini.calls.at(-1)?.url}`,
+      );
+
+      const missing = await startInstance({ LLM_PROVIDER: 'gemini', OPENAI_API_KEY: 'sk-test-key-not-real' });
+      const missingHealth = await (await fetch(`${missing.base}/health`)).json();
+      check(
+        'LLM_PROVIDER=gemini + 키 없음 → configured=false · provider=gemini',
+        missingHealth.llm?.configured === false && missingHealth.llm?.provider === 'gemini',
+        JSON.stringify(missingHealth.llm),
+      );
+      const callsBefore = mockGemini.calls.length + mockOpenAI.calls.length;
+      const missingBody = await (
+        await postTo(missing.base, { userRequest: { utterance: '오늘 날씨 어때요?', user: { id: 'u-nokey' } } })
+      ).json();
+      check('키가 없으면 안내문 응답', JSON.stringify(missingBody).includes('AI 답변 기능이 아직 설정되지 않아'));
+      check('LLM 호출 없음', mockGemini.calls.length + mockOpenAI.calls.length === callsBefore);
+    }
+  } finally {
+    await close(server);
+    for (const extra of extraServers) await close(extra);
+    await close(openaiServer);
+    await close(geminiServer);
+    await close(callbackServer);
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+
+  console.log(`\n결과: ${passed}개 통과, ${failures.length}개 실패`);
+  if (failures.length) {
+    for (const failure of failures) console.log(`  - ${failure.name}${failure.detail ? `: ${failure.detail}` : ''}`);
+    process.exitCode = 1;
+  }
+}
+
+function listen(server, port) {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', resolve);
+  });
+}
+
+function close(server) {
+  return new Promise((resolve) => server.close(() => resolve()));
+}
+
+// 서버가 읽는 환경변수 — 인스턴스를 바꿔 가며 시험할 때 먼저 지운다.
+const SERVER_ENV_KEYS = [
+  'LLM_PROVIDER',
+  'GEMINI_API_KEY',
+  'GEMINI_MODEL',
+  'GEMINI_BASE_URL',
+  'OPENAI_API_KEY',
+  'OPENAI_MODEL',
+  'OPENAI_BASE_URL',
+  'STORE_INFO_FILE',
+  'LLM_TIMEOUT_MS',
+  'SYNC_LLM_TIMEOUT_MS',
+  'RATE_LIMIT_PER_MIN',
+];
+
+/** 환경변수를 갈아끼우고 server.js 를 새로 불러온다. (설정별 인스턴스 시험용) */
+function loadServerWith(env) {
+  for (const key of SERVER_ENV_KEYS) delete process.env[key];
+  Object.assign(process.env, env);
+  const resolved = require.resolve('../server.js');
+  delete require.cache[resolved];
+  return require(resolved);
+}
+
+main().catch((err) => {
+  console.error('\n테스트 실행 중 오류:', err);
+  process.exitCode = 1;
+});

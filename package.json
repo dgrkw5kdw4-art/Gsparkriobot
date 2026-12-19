@@ -1,0 +1,19 @@
+{
+  "name": "kakao-channel-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "카카오톡 채널 1:1 챗봇(챗봇 관리자센터 스킬 v2.0) 서버 — 주차별 행사 안내 / 오픈채팅방 사전예약 / 자유 질문 응답",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node test/local-test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.22.3"
+  },
+  "license": "MIT"
+}
