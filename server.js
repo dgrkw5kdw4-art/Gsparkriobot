@@ -628,9 +628,11 @@ function findReservationProducts(data, utterance) {
 
 function reservationProductAnswerTemplate(data, matches) {
   const reservation = data.reservation || {};
-  const lines = matches.map(
-    ({ product }) => `🎁 ${product.name}\n· 사전예약가: ${product.price || '매장 문의'}`,
-  );
+  const lines = matches.map(({ product }) => {
+    const original = product.originalPrice ? ` (정상가 ${product.originalPrice})` : '';
+    return `🎁 ${product.name}\n· 사전예약가: ${product.price || '매장 문의'}${original}`;
+  });
+  if (reservation.condition) lines.push(`· ${reservation.condition}`);
 
   const schedule = [];
   if (reservation.orderPeriod) schedule.push(`접수 ${reservation.orderPeriod}`);
@@ -689,6 +691,8 @@ function detectIntent(utterance) {
   if (!text) return 'greeting';
   if (/^(안녕|하이|헬로|반가|hi|hello|ㅎㅇ|어떻게|처음)/.test(text)) return 'greeting';
   if (/(품목|품목 ?목록|상품 ?목록|전체 ?(품목|상품)|행사 ?상품|뭐 ?팔|뭘 ?팔)/.test(text)) return 'items';
+  // 새 한우 사전예약처럼 행사 단어가 없어도 행사/할인 표현에 섞이지 않게 먼저 본다.
+  if (/(토스 ?페이스페이|한우)/.test(text)) return 'reservation';
   if (/(이번 ?주|금주|행사|이벤트|특가|할인|신메뉴|팝업|단독)/.test(text)) return 'event';
   if (/(사전 ?예약|예약|오픈 ?채팅|오픈톡|오픈카톡|줄 ?서|대기)/.test(text)) return 'reservation';
   if (/(영업|몇 ?시|오픈 ?시간|닫|마감|휴무|브레이크|쉬는 ?날)/.test(text)) return 'hours';
@@ -783,6 +787,7 @@ function buildSystemPrompt(data) {
     events: activeEvents(data),
     reservation: {
       title: data.reservation?.title,
+      condition: data.reservation?.condition,
       description: data.reservation?.description,
       openChatUrl: openChatUrl(data) || '(아직 등록되지 않음)',
       orderPeriod: data.reservation?.orderPeriod,

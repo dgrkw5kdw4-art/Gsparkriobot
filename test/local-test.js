@@ -645,73 +645,149 @@ async function main() {
       check('AI 프롬프트에 전복 한정 기간', prompt.includes('12/17~12/20 한정'));
     }
 
-    // ------------------------- 실제 data: 사전예약 — 12/22 수령 6종 접수 중
-    section('15. 실제 사전예약 데이터 — 12/22 수령 6종 접수 중');
+    // ------------------------- 실제 data: 사전예약 — 토스 페이스페이 한우 30% 할인 6종 (2026-12-22 갱신)
+    section('15. 실제 사전예약 데이터 — 토스 페이스페이 한우 30% 할인 6종');
     {
       const reservation = ORIGINAL_DATA.reservation || {};
       const products = Array.isArray(reservation.products) ? reservation.products : [];
-      const previous = reservation.previous || {};
-      const previousProducts = Array.isArray(previous.products) ? previous.products : [];
+      const previousList = Array.isArray(reservation.previous)
+        ? reservation.previous
+        : reservation.previous
+          ? [reservation.previous]
+          : [];
+      const lastPrevious = previousList[0] || {};
+      const lastPreviousProducts = Array.isArray(lastPrevious.products) ? lastPrevious.products : [];
+      const olderPrevious = previousList[1] || {};
+      const olderProducts = Array.isArray(olderPrevious.products) ? olderPrevious.products : [];
 
+      check(
+        '사전예약 제목 — 토스 페이스페이 30% 할인 한우',
+        /토스 페이스페이/.test(reservation.title || '') && /30%/.test(reservation.title || '') && /한우/.test(reservation.title || ''),
+        `title=${reservation.title}`,
+      );
       check('사전예약 상품 6종', products.length === 6, `products=${products.length}`);
       check(
-        '접수 기간 12.15 ~ 12.20',
-        /12\.15/.test(reservation.orderPeriod || '') && /12\.20/.test(reservation.orderPeriod || ''),
+        '접수 마감 — 금요일 수령분 12.23(수) 오후 3시까지',
+        /12\.23\(수\)\s*오후 3시 마감\(금 수령\)/.test(reservation.orderPeriod || ''),
         `period=${reservation.orderPeriod}`,
       );
       check(
-        '수령일 12.22(화)',
-        /12\.22/.test(reservation.pickupDate || '') && /화/.test(reservation.pickupDate || ''),
+        '접수 마감 — 토요일 수령분 12.24(목) 오후 3시까지',
+        /12\.24\(목\)\s*오후 3시 마감\(토 수령\)/.test(reservation.orderPeriod || ''),
+        `period=${reservation.orderPeriod}`,
+      );
+      check(
+        '수령일 12.25(금) · 12.26(토)',
+        /12\.25\(금\)/.test(reservation.pickupDate || '') && /12\.26\(토\)/.test(reservation.pickupDate || ''),
         `pickup=${reservation.pickupDate}`,
       );
       check('오픈채팅 URL 유지', reservation.openChatUrl === 'https://open.kakao.com/o/gNIVL5lh', `url=${reservation.openChatUrl}`);
       check('오픈채팅방 버튼 이름 유지', reservation.buttonLabel === '오픈채팅방 입장', `label=${reservation.buttonLabel}`);
       check('참여코드 0507 반영', JSON.stringify(reservation).includes('0507'));
       check(
-        '상품마다 이름·가격',
-        products.every((product) => product.name && /원/.test(product.price || '')),
-        products.filter((product) => !product.name || !/원/.test(product.price || '')).map((product) => product.name).join(','),
+        '결제·참여 조건 — 토스 페이스페이 결제 시 · GS ALL 멤버십 연동 필수 · 1인 4팩 한정',
+        /토스 페이스페이 결제 시/.test(reservation.condition || '') &&
+          /GS ALL 멤버십 연동 필수/.test(reservation.condition || '') &&
+          /1인 4팩 한정/.test(reservation.condition || ''),
+        `condition=${reservation.condition}`,
       );
       check(
-        'GS ALL 멤버십 적립 조건 상품 2종',
-        products.filter((product) => /GS ALL 멤버십/.test(product.price || '')).length === 2,
-        products.filter((product) => /GS ALL 멤버십/.test(product.price || '')).map((product) => product.name).join(','),
+        '오픈채팅방을 통해서만 참여 가능 안내',
+        /오픈채팅방을 통해서만/.test(reservation.description || '') &&
+          (Array.isArray(reservation.notice) ? reservation.notice : []).some((line) => /오픈채팅방을 통해서만/.test(line)),
       );
-      check('지난 회차 상품 기록 보존', previousProducts.length === 4, `previous=${previousProducts.length}`);
+      check(
+        '상품마다 이름·할인가·정상가',
+        products.every((product) => product.name && /원/.test(product.price || '') && /원/.test(product.originalPrice || '')),
+        products
+          .filter((product) => !product.name || !/원/.test(product.price || '') || !/원/.test(product.originalPrice || ''))
+          .map((product) => product.name)
+          .join(','),
+      );
+      const priceTable = products
+        .map((product) => `${product.category}|${product.name}|${product.price}|${product.originalPrice}`)
+        .join('\n');
+      const expectedTable = [
+        '축산|우월한우 등심 1++등급 (200g)|27,930원|39,900원',
+        '축산|우월한우 등심구이 1등급 (300g)|29,330원|41,900원',
+        '축산|우월한우 등심리테일팩 2등급 (500g)|34,930원|49,900원',
+        '축산|우월한우 불고기 1등급 (300g)|15,330원|21,900원',
+        '축산|우월한우 국거리 1등급 (300g)|14,630원|20,900원',
+        '축산|우월한우 덩어리양지국거리 1등급 (300g)|20,930원|29,900원',
+      ].join('\n');
+      check('전단 6종 이름·할인가·정상가 일치', priceTable === expectedTable, priceTable);
+      const toNumber = (value) => Number(String(value).replace(/[^0-9]/g, ''));
+      check(
+        '6종 모두 정상가에서 정확히 30% 할인',
+        products.every((product) => Math.round(toNumber(product.originalPrice) * 0.7) === toNumber(product.price)),
+        products.map((product) => `${product.name}:${toNumber(product.originalPrice) * 0.7}/${toNumber(product.price)}`).join(', '),
+      );
+
+      check('지난 회차(12/15~12/20·12/22 수령) 6종 기록 보존', lastPreviousProducts.length === 6, `previous=${lastPreviousProducts.length}`);
       check(
         '지난 회차 접수·수령일 기록',
-        /12\.02/.test(previous.orderPeriod || '') && /12\.06/.test(previous.orderPeriod || '') && /12\.08/.test(previous.pickupDate || ''),
-        `${previous.orderPeriod} / ${previous.pickupDate}`,
+        /12\.15/.test(lastPrevious.orderPeriod || '') &&
+          /12\.20/.test(lastPrevious.orderPeriod || '') &&
+          /12\.22/.test(lastPrevious.pickupDate || ''),
+        `${lastPrevious.orderPeriod} / ${lastPrevious.pickupDate}`,
       );
       check(
-        '이번 회차 접수·수령 안내',
+        '지난 회차 상품명 기록(샤인머스켓·한라봉 등)',
+        lastPreviousProducts.some((product) => /샤인머스켓/.test(product.name || '')) &&
+          lastPreviousProducts.some((product) => /한라봉/.test(product.name || '')),
+      );
+      check('더 이전 회차(12/02~12/06·12/08 수령) 4종 기록 보존', olderProducts.length === 4, `previous=${olderProducts.length}`);
+      check(
+        '더 이전 회차 접수·수령일 기록',
+        /12\.02/.test(olderPrevious.orderPeriod || '') &&
+          /12\.06/.test(olderPrevious.orderPeriod || '') &&
+          /12\.08/.test(olderPrevious.pickupDate || ''),
+        `${olderPrevious.orderPeriod} / ${olderPrevious.pickupDate}`,
+      );
+      check(
+        '이번 회차 접수·수령 안내(12월 23일·12월 24일·12월 25일·12월 26일)',
         (Array.isArray(reservation.notice) ? reservation.notice : []).some(
-          (line) => /12월 15일/.test(line) && /12월 22일/.test(line),
+          (line) =>
+            /12월 23일\(수\) 오후 3시/.test(line) &&
+            /12월 24일\(목\) 오후 3시/.test(line) &&
+            /12월 25일/.test(line) &&
+            /12월 26일/.test(line),
         ),
       );
       check(
-        '멤버십 적립 조건 안내',
-        (Array.isArray(reservation.notice) ? reservation.notice : []).some((line) => /멤버십/.test(line)),
+        '정상가 안내',
+        (Array.isArray(reservation.notice) ? reservation.notice : []).some((line) => /정상가/.test(line) && /39,900원/.test(line)),
       );
 
       const template = buildLocalTemplate(ORIGINAL_DATA, '사전예약');
       const card = template.outputs.find((output) => output.textCard)?.textCard;
       const description = card?.description || '';
       check('사전예약 카드 존재', Boolean(card));
+      check('사전예약 카드 제목 50자 이내', (card?.title || '').length <= 50, `len=${(card?.title || '').length}`);
       check('사전예약 카드 설명 400자 이내', description.length <= 400, `len=${description.length}`);
       check('사전예약 카드 잘리지 않음', !description.includes('…'));
-      check('카드에 접수·수령 일정', description.includes('12.15') && description.includes('12.22'));
+      check(
+        '카드에 접수 마감·수령 일정',
+        description.includes('12.23') && description.includes('12.24') && description.includes('12.25') && description.includes('12.26'),
+      );
       check(
         '카드에 6종 상품명',
         products.every((product) => description.includes(product.name)),
         products.filter((product) => !description.includes(product.name)).map((product) => product.name).join(','),
       );
       check(
-        '카드에 상품 가격',
-        ['9,900원', '23,400원', '7,980원', '6,980원', '10,000원'].every((price) => description.includes(price)),
+        '카드에 6종 할인가',
+        ['27,930원', '29,330원', '34,930원', '15,330원', '14,630원', '20,930원'].every((price) => description.includes(price)),
+      );
+      check(
+        '카드에 결제·참여 조건',
+        description.includes('토스 페이스페이') && description.includes('GS ALL 멤버십 연동 필수') && description.includes('1인 4팩 한정'),
       );
       check('카드에 참여코드 0507', description.includes('0507'));
-      check('카드에 끝난 상품 없음', !description.includes('차돌박이'));
+      check(
+        '카드에 지난 회차 상품 없음',
+        !description.includes('샤인머스켓') && !description.includes('한라봉') && !description.includes('차돌박이'),
+      );
       check(
         '오픈채팅방 링크 버튼',
         card?.buttons?.some((button) => button.action === 'webLink' && button.webLinkUrl === reservation.openChatUrl),
@@ -720,7 +796,7 @@ async function main() {
       const guideText = template.outputs.find((output) => output.simpleText)?.simpleText?.text || '';
       check(
         '예약 방법·유의사항 말풍선',
-        guideText.includes('오픈채팅방에 입장') && guideText.includes('12월 22일(화) 수령'),
+        guideText.includes('오픈채팅방에 입장') && guideText.includes('12월 23일(수) 오후 3시') && guideText.includes('12월 24일(목) 오후 3시'),
       );
       check('말풍선에 참여코드 0507', guideText.includes('0507'));
       check('말풍선 950자 이내', guideText.length <= 950, `len=${guideText.length}`);
@@ -735,33 +811,45 @@ async function main() {
         'AI 프롬프트에 접수·수령 일정',
         prompt.includes(reservation.orderPeriod) && prompt.includes(reservation.pickupDate),
       );
+      check('AI 프롬프트에 결제·참여 조건', prompt.includes(reservation.condition));
       check('AI 프롬프트에 참여코드 0507', prompt.includes('0507'));
-      check('AI 프롬프트에 끝난 사전예약 상품 미포함', !prompt.includes('차돌박이'));
+      check('AI 프롬프트에 지난 회차 사전예약 상품 미포함', !prompt.includes('샤인머스켓') && !prompt.includes('차돌박이'));
 
-      // 상품 이름을 콕 집은 질문 — 사전예약가와 일정을 정확히 안내한다
+      // 상품 이름을 콕 집은 질문 — 할인가·정상가·조건·일정을 정확히 안내한다
       const productCases = [
-        ['샤인머스켓 얼마야?', '9,900원'],
-        ['한라봉 얼마야?', '23,400원'],
-        ['마라궈 얼마야?', '7,980원'],
-        ['순대곱창 얼마야?', '7,980원'],
-        ['버터 얼마야?', '6,980원'],
-        ['막창 얼마야?', '10,000원'],
+        ['등심 1++등급 얼마야?', '27,930원', '39,900원'],
+        ['등심구이 얼마야?', '29,330원', '41,900원'],
+        ['등심리테일팩 얼마야?', '34,930원', '49,900원'],
+        ['불고기 얼마야?', '15,330원', '21,900원'],
+        ['국거리 얼마야?', '14,630원', '20,900원'],
+        ['덩어리양지 얼마야?', '20,930원', '29,900원'],
       ];
-      for (const [utterance, price] of productCases) {
+      for (const [utterance, price, originalPrice] of productCases) {
         const answer = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, utterance));
-        check(`"${utterance}" → ${price}`, answer.includes(price) && answer.includes('12.22'));
+        check(
+          `"${utterance}" → ${price} (정상가 ${originalPrice})`,
+          answer.includes(price) && answer.includes(originalPrice) && answer.includes('12.25') && answer.includes('토스 페이스페이'),
+        );
       }
-      const membership = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '한라봉 얼마야?'));
-      check('"한라봉" → GS ALL 멤버십 적립 조건', membership.includes('GS ALL 멤버십'));
+      const membership = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '등심 1++등급 얼마야?'));
+      check('"등심 1++등급" → GS ALL 멤버십 연동 필수', membership.includes('GS ALL 멤버십 연동 필수'));
+      check('"등심 1++등급" → 1인 4팩 한정', membership.includes('1인 4팩 한정'));
+
+      // 토스 페이스페이·한우 질문은 사전예약 카드로 응답
+      const toss = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '토스 페이스페이'));
+      check('"토스 페이스페이" → 사전예약 카드', toss.includes('토스 페이스페이') && toss.includes('0507') && toss.includes('27,930원'));
+      const hanwoo = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '한우 얼마야?'));
+      check('"한우" → 사전예약 카드', hanwoo.includes('우월한우 등심 1++등급') && hanwoo.includes('0507'));
 
       // 상품 이름을 콕 집어도 끝난 회차 상품 가격을 안내하지 않는다
-      const chadol = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '차돌박이 사전예약 얼마야?'));
-      check('"차돌박이" → 옛 사전예약가 30,000원 안내 안 함', !chadol.includes('30,000원'));
-      check('"차돌박이" → 이번 회차 사전예약 카드로 응답', chadol.includes('오픈채팅방 사전예약') && chadol.includes('0507'));
+      const shine = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '샤인머스켓 사전예약 얼마야?'));
+      check('"샤인머스켓" → 옛 사전예약 상품 안내 안 함', !shine.includes('샤인머스켓') && !shine.includes('한라봉'));
+      check('"샤인머스켓" → 이번 회차 사전예약 카드로 응답', shine.includes('토스 페이스페이') && shine.includes('0507'));
 
       const sorry = buildLocalTemplate(ORIGINAL_DATA, '불편을 드려 사과드립니다');
       check('사과(사죄) 표현을 품목으로 오인하지 않음', sorry === null);
     }
+
     // ---------------------------------------------------------------- Gemini
     let geminiBase = '';
 
