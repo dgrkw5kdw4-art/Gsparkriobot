@@ -283,6 +283,63 @@ function reservationProductsText(reservation) {
     .join('\n');
 }
 
+/**
+ * 진행 중인 사전예약 묶음 목록.
+ * reservation(한우 등 대표 사전예약) + reservation.additional(같은 기간에 함께 진행하는 사전예약).
+ */
+function reservationOffers(data) {
+  const reservation = data?.reservation || {};
+  const offers = [];
+  const mainProducts = reservationProducts(reservation);
+  if (reservation.title || mainProducts.length) {
+    offers.push({
+      key: reservation.id || 'main',
+      shortTitle: reservation.shortTitle || reservation.title || '사전예약',
+      title: reservation.title || '오픈채팅방 사전예약',
+      condition: reservation.condition,
+      description: reservation.description,
+      orderPeriod: reservation.orderPeriod,
+      pickupDate: reservation.pickupDate,
+      products: mainProducts,
+      steps: reservation.steps,
+      notice: reservation.notice,
+      openChatUrl: reservation.openChatUrl,
+      buttonLabel: reservation.buttonLabel,
+    });
+  }
+  const additional = Array.isArray(reservation.additional) ? reservation.additional : [];
+  for (const extra of additional) {
+    if (!extra || (!extra.title && !reservationProducts(extra).length)) continue;
+    offers.push({
+      key: extra.id || `extra-${offers.length}`,
+      shortTitle: extra.shortTitle || extra.title || '사전예약',
+      title: extra.title || '오픈채팅방 사전예약',
+      condition: extra.condition,
+      description: extra.description,
+      orderPeriod: extra.orderPeriod,
+      pickupDate: extra.pickupDate,
+      products: reservationProducts(extra),
+      steps: extra.steps,
+      notice: extra.notice,
+      openChatUrl: extra.openChatUrl || reservation.openChatUrl,
+      buttonLabel: extra.buttonLabel || reservation.buttonLabel,
+    });
+  }
+  return offers;
+}
+
+/** 손님이 특정 사전예약을 콕 집었으면(예: "한우", "토스", "화요") 그 묶음만 고른다. */
+function selectReservationOffers(offers, utterance) {
+  if (offers.length <= 1) return offers;
+  const text = compact(utterance || '');
+  const mentionsTuesday = /화요/.test(text);
+  const mentionsHanwoo = /(한우|토스|페이스페이)/.test(text);
+  if (mentionsTuesday === mentionsHanwoo) return offers;
+  const pattern = mentionsTuesday ? /화요/ : /(한우|토스|페이스페이)/;
+  const picked = offers.filter((offer) => pattern.test(`${offer.shortTitle} ${offer.title}`));
+  return picked.length ? picked : offers;
+}
+
 // ---------------------------------------------------------------------------
 // 4. 말풍선(template) 만들기 — 카카오 스킬 응답 v2.0 규격
 // ---------------------------------------------------------------------------
@@ -434,68 +491,79 @@ function eventTemplate(data) {
   return { outputs: outputsWithIntro.slice(0, 3), quickReplies: menuOf() };
 }
 
-function reservationTemplate(data) {
+function reservationTemplate(data, utterance) {
   const reservation = data.reservation || {};
   const url = openChatUrl(data);
+  const offers = selectReservationOffers(reservationOffers(data), utterance);
   const title = reservation.title || '오픈채팅방 사전예약';
 
   if (!url) {
-    const productsText = reservationProductsText(reservation);
     const lines = [`${title} 안내`, '', '지금은 사전예약 링크가 열려 있지 않아요.'];
-    if (productsText) {
-      lines.push('', '🎁 사전예약 상품', productsText);
+    for (const offer of offers) {
+      const productsText = reservationProductsText(offer);
+      if (productsText) {
+        lines.push('', `🎁 ${offer.shortTitle || offer.title}`, productsText);
+      }
     }
     if (data.store?.phone) lines.push(`예약 문의: ${data.store.phone}`);
     return simpleText(lines.join('\n'));
   }
 
-  // 카드에는 일정과 상품만 담고(400자), 예약 방법·유의사항은 이어지는 말풍선에 둔다.
-  const cardLines = [];
-  const schedule = [];
-  if (reservation.orderPeriod) schedule.push(`접수 ${reservation.orderPeriod}`);
-  if (reservation.pickupDate) schedule.push(`수령 ${reservation.pickupDate}`);
-  if (schedule.length) cardLines.push(`📅 ${schedule.join(' · ')}`);
-  if (reservation.description) cardLines.push(reservation.description);
+  // 사전예약마다 카드 1장(일정·상품, 400자)을 만들고, 예약 방법·유의사항은 이어지는 말풍선에 둔다.
+  const cards = offers.map((offer) => {
+    const cardLines = [];
+    const schedule = [];
+    if (offer.orderPeriod) schedule.push(`접수 ${offer.orderPeriod}`);
+    if (offer.pickupDate) schedule.push(`수령 ${offer.pickupDate}`);
+    if (schedule.length) cardLines.push(`📅 ${schedule.join(' · ')}`);
+    if (offer.description) cardLines.push(offer.description);
 
-  const productsText = reservationProductsText(reservation);
-  if (productsText) {
-    cardLines.push('');
-    cardLines.push('🎁 사전예약 상품');
-    cardLines.push(productsText);
-  }
-
-  const guideLines = [];
-  if (Array.isArray(reservation.steps) && reservation.steps.length) {
-    guideLines.push('예약 방법');
-    reservation.steps.forEach((step, index) => {
-      if (step) guideLines.push(`${index + 1}. ${step}`);
-    });
-  }
-  if (Array.isArray(reservation.notice) && reservation.notice.length) {
-    if (guideLines.length) guideLines.push('');
-    for (const notice of reservation.notice) {
-      if (notice) guideLines.push(`· ${notice}`);
+    const productsText = reservationProductsText(offer);
+    if (productsText) {
+      cardLines.push('');
+      cardLines.push('🎁 사전예약 상품');
+      cardLines.push(productsText);
     }
-  }
 
-  const outputs = [
-    {
+    return {
       textCard: {
-        title: clamp(title, 50),
+        title: clamp(offer.title || title, 50),
         description: clamp(cardLines.join('\n'), 400),
         buttons: [
           {
             action: 'webLink',
-            label: reservation.buttonLabel || '오픈채팅방 입장',
+            label: offer.buttonLabel || reservation.buttonLabel || '오픈채팅방 입장',
             webLinkUrl: url,
           },
           { action: 'message', label: '이번 주 행사', messageText: '이번 주 행사' },
         ],
         buttonLayout: 'vertical',
       },
-    },
-  ];
-  if (guideLines.length) outputs.push({ simpleText: { text: clamp(guideLines.join('\n'), 950) } });
+    };
+  });
+
+  const guideParts = offers
+    .map((offer) => {
+      const lines = [];
+      if (Array.isArray(offer.steps) && offer.steps.length) {
+        lines.push(`[${offer.shortTitle || offer.title}] 예약 방법`);
+        offer.steps.forEach((step, index) => {
+          if (step) lines.push(`${index + 1}. ${step}`);
+        });
+      }
+      if (Array.isArray(offer.notice) && offer.notice.length) {
+        if (lines.length) lines.push('');
+        for (const notice of offer.notice) {
+          if (notice) lines.push(`· ${notice}`);
+        }
+      }
+      return lines.join('\n');
+    })
+    .filter(Boolean);
+
+  // 카카오 템플릿 outputs 는 최대 3개 — 카드 2장 + 안내 말풍선 1개.
+  const outputs = cards.slice(0, 2);
+  if (guideParts.length) outputs.push({ simpleText: { text: clamp(guideParts.join('\n\n'), 950) } });
 
   return { outputs, quickReplies: menuOf() };
 }
@@ -604,45 +672,48 @@ function findEventItems(data, utterance) {
   return found.sort((a, b) => b.score - a.score).slice(0, 3);
 }
 
-/** 사전예약 상품(products) 이름을 콕 집은 질문을 찾는다. */
+/** 사전예약 상품(products) 이름을 콕 집은 질문을 찾는다. (한우 + 추가 사전예약 모두) */
 function findReservationProducts(data, utterance) {
   const text = compact(utterance);
   if (!text) return [];
 
   const found = [];
-  for (const product of reservationProducts(data?.reservation)) {
-    const keys = [product.name, ...(Array.isArray(product.aliases) ? product.aliases : [])]
-      .filter(Boolean)
-      .map(compact)
-      .filter((key) => key.length >= 2);
+  for (const offer of reservationOffers(data)) {
+    for (const product of reservationProducts(offer)) {
+      const keys = [product.name, ...(Array.isArray(product.aliases) ? product.aliases : [])]
+        .filter(Boolean)
+        .map(compact)
+        .filter((key) => key.length >= 2);
 
-    let score = 0;
-    for (const key of keys) {
-      if (text.includes(key)) score = Math.max(score, key.length);
+      let score = 0;
+      for (const key of keys) {
+        if (text.includes(key)) score = Math.max(score, key.length);
+      }
+      if (score > 0) found.push({ product, offer, score });
     }
-    if (score > 0) found.push({ product, score });
   }
 
   return found.sort((a, b) => b.score - a.score).slice(0, 2);
 }
 
 function reservationProductAnswerTemplate(data, matches) {
-  const reservation = data.reservation || {};
-  const lines = matches.map(({ product }) => {
+  const blocks = matches.map(({ product, offer }) => {
+    const lines = [`🎁 ${product.name}`];
     const original = product.originalPrice ? ` (정상가 ${product.originalPrice})` : '';
-    return `🎁 ${product.name}\n· 사전예약가: ${product.price || '매장 문의'}${original}`;
-  });
-  if (reservation.condition) lines.push(`· ${reservation.condition}`);
+    lines.push(`· 사전예약가: ${product.price || '매장 문의'}${original}`);
+    if (offer.condition) lines.push(`· ${offer.condition}`);
 
-  const schedule = [];
-  if (reservation.orderPeriod) schedule.push(`접수 ${reservation.orderPeriod}`);
-  if (reservation.pickupDate) schedule.push(`수령 ${reservation.pickupDate}`);
-  if (schedule.length) {
-    lines.push('');
-    lines.push(`📅 ${schedule.join(' · ')}`);
-  }
-  lines.push('오픈채팅방에서 사전예약하시면 됩니다.');
-  return simpleText(lines.join('\n'));
+    const schedule = [];
+    if (offer.orderPeriod) schedule.push(`접수 ${offer.orderPeriod}`);
+    if (offer.pickupDate) schedule.push(`수령 ${offer.pickupDate}`);
+    if (schedule.length) {
+      lines.push('');
+      lines.push(`📅 ${schedule.join(' · ')}`);
+    }
+    lines.push('오픈채팅방에서 사전예약하시면 됩니다.');
+    return lines.join('\n');
+  });
+  return simpleText(blocks.join('\n\n'));
 }
 
 function itemAnswerBlock(event, item) {
@@ -691,8 +762,8 @@ function detectIntent(utterance) {
   if (!text) return 'greeting';
   if (/^(안녕|하이|헬로|반가|hi|hello|ㅎㅇ|어떻게|처음)/.test(text)) return 'greeting';
   if (/(품목|품목 ?목록|상품 ?목록|전체 ?(품목|상품)|행사 ?상품|뭐 ?팔|뭘 ?팔)/.test(text)) return 'items';
-  // 새 한우 사전예약처럼 행사 단어가 없어도 행사/할인 표현에 섞이지 않게 먼저 본다.
-  if (/(토스 ?페이스페이|한우)/.test(text)) return 'reservation';
+  // 새 한우 사전예약·화요 사전예약처럼 행사 단어가 없어도 행사/할인 표현에 섞이지 않게 먼저 본다.
+  if (/(토스 ?페이스페이|한우|화요 ?사전 ?예약|화요 ?특가|화요 ?특별전)/.test(text)) return 'reservation';
   if (/(이번 ?주|금주|행사|이벤트|특가|할인|신메뉴|팝업|단독)/.test(text)) return 'event';
   if (/(사전 ?예약|예약|오픈 ?채팅|오픈톡|오픈카톡|줄 ?서|대기)/.test(text)) return 'reservation';
   if (/(영업|몇 ?시|오픈 ?시간|닫|마감|휴무|브레이크|쉬는 ?날)/.test(text)) return 'hours';
@@ -746,7 +817,7 @@ function buildLocalTemplate(data, utterance) {
   if (intent === 'greeting') return greetingTemplate(data);
   if (intent === 'items') return eventItemsTemplate(data);
   if (intent === 'event') return eventTemplate(data);
-  if (intent === 'reservation') return reservationTemplate(data);
+  if (intent === 'reservation') return reservationTemplate(data, utterance);
   if (intent === 'hours') return hoursTemplate(data);
   if (intent === 'location') return locationTemplate(data);
   if (intent === 'contact') return contactTemplate(data);
@@ -793,6 +864,7 @@ function buildSystemPrompt(data) {
       orderPeriod: data.reservation?.orderPeriod,
       pickupDate: data.reservation?.pickupDate,
       products: data.reservation?.products,
+      additional: data.reservation?.additional,
       steps: data.reservation?.steps,
       notice: data.reservation?.notice,
     },
@@ -813,7 +885,7 @@ function buildSystemPrompt(data) {
     '7. 손님이 화를 내거나 항의하면 사과하고, 매장 전화번호로 연결해 드린다고 안내한다.',
     '8. 행사 품목 가격·결제 조건을 물으면 events[].items 에서 그 품목을 찾아 정가(originalPrice)와 행사가(salePrice)를 함께 말하고, 결제 조건(condition)과 적용 기간(period)을 반드시 밝힌다. 예: 행사카드 결제 / GS ALL 멤버십 20% 할인.',
     '9. 같은 이름의 품목이 여러 개면(예: 한돈 삼겹살 500g 행사카드 / 보리먹인 냉장삼겹살 1kg GS ALL 멤버십) 규격과 결제 조건을 구분해 함께 안내한다.',
-    '10. 사전예약 상품을 물으면 reservation.products 의 이름·가격과 접수 기간(orderPeriod)·수령일(pickupDate)을 그대로 안내한다.',
+    '10. 사전예약 상품을 물으면 reservation.products(또는 reservation.additional[].products)의 이름·가격과 그 사전예약의 접수 기간(orderPeriod)·수령일(pickupDate)·참여 조건(condition)을 그대로 안내한다.',
     '',
     '[가게 정보]',
     JSON.stringify(info, null, 1),
