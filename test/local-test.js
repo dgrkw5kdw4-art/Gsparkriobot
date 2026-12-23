@@ -482,53 +482,48 @@ async function main() {
       );
     }
 
-    // ------------------------- 실제 data: 잠실파크리오점 단독행사 (12/16~12/22 전단 10품목)
-    section('14. 실제 행사 데이터 — 잠실파크리오점 단독행사 2026.12.16~12.22 10품목');
+    // ------------------------- 실제 data: 잠실파크리오점 단독행사 (12/23~12/29 전단 11품목)
+    section('14. 실제 행사 데이터 — 잠실파크리오점 단독행사 2026.12.23~12.29 11품목');
     {
       const event = (ORIGINAL_DATA.events || [])[0] || {};
       const items = Array.isArray(event.items) ? event.items : [];
 
+      check('행사 id 2026-12-23-jamsil-parkrio', event.id === '2026-12-23-jamsil-parkrio', `id=${event.id}`);
       check('행사 제목', event.title === '잠실파크리오점 단독행사', `title=${event.title}`);
-      check('행사 기간 2026.12.16 ~ 12.22', event.dateRange === '2026.12.16 ~ 12.22', `dateRange=${event.dateRange}`);
+      check('행사 기간 2026.12.23 ~ 12.29', event.dateRange === '2026.12.23 ~ 12.29', `dateRange=${event.dateRange}`);
       check('요일 표기 없이 기간만', !/[월화수목금토일]/.test(event.dateRange || ''), `dateRange=${event.dateRange}`);
-      check('전단 품목 10개', items.length === 10, `items=${items.length}`);
+      check('전단 품목 11개', items.length === 11, `items=${items.length}`);
       check('전단 품목 이름 중복 없음', new Set(items.map((item) => item.name)).size === items.length);
       check(
-        '카테고리별 2·2·4·2개',
+        '카테고리별 1·3·4·3개 (채소·과일·축산·수산)',
         ['채소', '과일', '축산', '수산'].map((category) => items.filter((item) => item.category === category).length).join(',') ===
-          '2,2,4,2',
+          '1,3,4,3',
         items.map((item) => item.category).join(','),
       );
       check(
-        '카드결제 조건(삼성·신한·농협·롯데·BC·GS Pay 1,000원 할인, 딸기 팝 포함 3,000원 추가 할인, 비씨카드 제외 표기)',
-        /삼성/.test(event.payment?.card || '') &&
-          /신한/.test(event.payment?.card || '') &&
-          /농협/.test(event.payment?.card || '') &&
-          /롯데/.test(event.payment?.card || '') &&
-          /BC/.test(event.payment?.card || '') &&
-          /GS ?Pay/.test(event.payment?.card || '') &&
-          /1,000원 할인/.test(event.payment?.card || '') &&
-          /딸기/.test(event.payment?.card || '') &&
-          /팝/.test(event.payment?.card || '') &&
-          /3,000원 추가 할인/.test(event.payment?.card || '') &&
-          /비씨카드 제외/.test(event.payment?.card || ''),
-        `card=${event.payment?.card}`,
+        '행사 요약에 11개 품목·단독특가·GS멤버십·조기품절 안내',
+        /11개/.test(event.summary || '') && /단독특가/.test(event.summary || '') && /GS멤버십/.test(event.summary || '') && /조기품절/.test(event.summary || ''),
+        `summary=${event.summary}`,
       );
-      check('GS ALL 멤버십 적립 조건', /GS ALL 멤버십/.test(event.payment?.membership || ''), `membership=${event.payment?.membership}`);
-      check('유의사항 조기 품절', /조기 품절/.test(event.notes || ''), `notes=${event.notes}`);
+      check('이번 전단에는 행사카드 추가 할인 없음', !event.payment?.card, `card=${event.payment?.card}`);
+      check('GS멤버십 적립 조건', /GS멤버십/.test(event.payment?.membership || ''), `membership=${event.payment?.membership}`);
+      check('유의사항 조기품절', /조기품절/.test(event.notes || ''), `notes=${event.notes}`);
       check(
-        '최대 7,000원 할인(완도전복(중) 12,900원 → 5,900원)',
-        /7,000원/.test(event.price || '') && /완도전복/.test(event.price || '') && /5,900원/.test(event.price || ''),
+        '최대 7,000원 할인(노르웨이 생연어 필렛 GS멤버십 적립 시 16,900원 → 9,900원)',
+        /7,000원/.test(event.price || '') && /생연어/.test(event.price || '') && /16,900원/.test(event.price || '') && /9,900원/.test(event.price || ''),
         `price=${event.price}`,
       );
-
-      const abalone = items.find((item) => /완도전복/.test(item.name)) || {};
-      check('완도전복 12/17~12/20 한정', /12\/17~\s?12\/20/.test(abalone.period || ''), `period=${abalone.period}`);
+      check('지난 12/16~12/22 품목 잔여 없음', !/완도전복|무침한시금치|호박고구마|꾸리살|안창살|시즈닝/.test(JSON.stringify(ORIGINAL_DATA)));
 
       const incomplete = items.filter(
         (item) => !item.category || !item.name || !item.spec || !item.originalPrice || !item.salePrice || !item.condition,
       );
       check('품목마다 이름·규격·정가·행사가·결제조건', incomplete.length === 0, incomplete.map((item) => item.name).join(','));
+      check(
+        '품목마다 검색용 별칭(aliases) 2개 이상',
+        items.every((item) => Array.isArray(item.aliases) && item.aliases.length >= 2),
+        items.filter((item) => !Array.isArray(item.aliases) || item.aliases.length < 2).map((item) => item.name).join(','),
+      );
 
       // 전단에 적힌 값 그대로인지 (이름|규격|정가|행사가|결제조건|추가 표기|적용 기간)
       const priceTable = items
@@ -538,18 +533,19 @@ async function main() {
         )
         .join('\n');
       const expectedTable = [
-        '무침한시금치|400g/팩|4,980원|2,980원|행사카드 결제 시 혜택가 1,980원||',
-        '영암 호박고구마|1.5kg/박스|6,900원|5,900원|단독행사가||',
-        '국산)모두의사과|4~7입/봉|7,900원|6,900원|단독행사가||',
-        '호주와규)꾸리살스테이크|200g|9,900원|7,900원|단독행사가|100g당 3,950원|',
-        '자유방목)호주 청정우 안창살 구이용|200g|9,900원|7,900원|단독행사가|100g당 3,950원|',
-        '나이스)시즈닝부채살스테이크|180g|8,900원|6,900원|GS ALL 멤버십 적립 시 혜택가 5,900원|100g당 3,278원|',
-        '나이스)시즈닝척아이스테이크|180g|8,900원|6,900원|GS ALL 멤버십 적립 시 혜택가 5,900원|100g당 3,278원|',
-        '포장)완도전복(중)|8마리/팩|12,900원|5,900원|최종가격 5,900원||12/17~12/20 한정',
-        '노르웨이 생연어 필렛|200g|10,900원|7,900원|GS ALL 멤버십 적립 시 혜택가 6,900원||',
-        '국산 신선특별시)특별한딸기|500g/팩|11,900원|11,900원|행사카드(삼성·신한·농협·롯데·팝·GS Pay, 비씨카드 제외) 결제 시 3,000원 추가 할인 최종혜택가 8,900원|주말(12/19~12/20) 단 이틀간 행사카드(삼성·신한·농협·롯데·팝·GS Pay, 비씨카드 제외) 결제 시 최종혜택가 7,900원|',
+        '국내산) 강원도감자|1.8kg/봉|4,980원|3,980원|단독특가||',
+        '국산) 신선특별시)특별한딸기|500g/팩|16,900원|12,900원|GS멤버십 적립 시 혜택가 10,900원||',
+        '칠레) 보랏빛블루베리|310g/팩|11,900원|10,800원|단독특가||',
+        '국산) 청송사과|4~7입/봉|8,900원|7,900원|단독특가||',
+        '호주산) 자유방목)척아이롤 스테이크|250g/소스인팩|10,900원|8,900원|GS멤버십 적립 시 혜택가 7,900원||',
+        '호주산) 자유방목)부채살 스테이크|250g/소스인팩|10,900원|8,900원|GS멤버십 적립 시 혜택가 7,900원||',
+        '캐나다산) 허브 먹은 돼지 삼겹살|500g|9,900원|7,900원|단독특가||',
+        '캐나다산) 허브 먹은 돼지 목심|500g|9,900원|7,900원|단독특가||',
+        '국산 손질오징어|420g내외/팩/3마리|12,370원|9,900원|GS멤버십 적립 시 혜택가 7,920원||',
+        '노르웨이 생연어 필렛|250g|16,900원|13,900원|GS멤버십 적립 시 혜택가 9,900원||',
+        '국산) 신선특별시)이력제 생굴|400g|9,400원|7,900원|GS멤버십 적립 시 혜택가 7,400원||',
       ].join('\n');
-      check('전단 10품목 규격·가격·결제조건 일치', priceTable === expectedTable, priceTable);
+      check('전단 11품목 규격·가격·결제조건 일치', priceTable === expectedTable, priceTable);
 
       // "이번 주 행사" 응답 — 카드(400자) + 품목 전체 말풍선(950자)
       const template = buildLocalTemplate(ORIGINAL_DATA, '이번 주 행사');
@@ -561,79 +557,81 @@ async function main() {
       check('카드 제목 규격(50자)', (card?.title || '').length <= 50, `len=${(card?.title || '').length}`);
       check('카드 설명 400자 이내', description.length <= 400, `len=${description.length}`);
       check('카드 설명 잘리지 않음', !description.includes('…'));
-      check('카드에 행사 기간', description.includes('2026.12.16 ~ 12.22'));
-      check('카드에 결제 조건 요약', description.includes('카드결제') && description.includes('GS ALL 멤버십'));
-      check('카드에 전복 한정 기간', description.includes('12/17~12/20'));
+      check('카드에 행사 기간', description.includes('2026.12.23 ~ 12.29'));
+      check('카드에 결제 조건 요약', description.includes('단독특가') && description.includes('GS멤버십'));
+      check('카드에 최대 할인 안내', description.includes('7,000원'));
 
       const listText =
         template.outputs
           .filter((output) => output.simpleText)
           .map((output) => output.simpleText.text)
-          .find((text) => text.includes('품목 10개')) || '';
-      check('품목 전체 말풍선 포함', listText.includes('품목 10개'), `outputs=${template.outputs.length}`);
+          .find((text) => text.includes('품목 11개')) || '';
+      check('품목 전체 말풍선 포함', listText.includes('품목 11개'), `outputs=${template.outputs.length}`);
       check('품목 말풍선 950자 이내', listText.length <= 950, `len=${listText.length}`);
       check(
-        '10개 품목 이름 모두 포함',
+        '11개 품목 이름 모두 포함',
         items.every((item) => listText.includes(item.name)),
         items.filter((item) => !listText.includes(item.name)).map((item) => item.name).join(','),
       );
       check(
-        '10개 행사가 모두 포함',
+        '11개 행사가 모두 포함',
         items.every((item) => listText.includes(item.salePrice)),
         items.filter((item) => !listText.includes(item.salePrice)).map((item) => item.name).join(','),
       );
       check(
-        '혜택가·100g당 가격 포함',
-        ['1,980원', '최종가격 5,900원', '3,000원 추가 할인', '최종혜택가 8,900원', '최종혜택가 7,900원', '5,900원', '6,900원', '100g당 3,950원', '100g당 3,278원'].every((value) =>
+        'GS멤버십 혜택가 모두 포함',
+        ['혜택가 10,900원', '혜택가 7,900원', '혜택가 7,920원', '혜택가 9,900원', '혜택가 7,400원'].every((value) =>
           listText.includes(value),
         ),
       );
-      check('품목 말풍선에 결제 조건', listText.includes('행사카드') && listText.includes('GS ALL 멤버십'));
-      check('품목 말풍선에 조기 품절 안내', listText.includes('조기 품절'));
+      check('품목 말풍선에 결제 조건', listText.includes('단독특가') && listText.includes('GS멤버십'));
+      check('품목 말풍선에 조기품절 안내', listText.includes('조기품절'));
 
-      // 자유 질문 — 품목 가격·결제 조건
-      const spinach = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '시금치 얼마야?'));
-      check('"시금치" → 4,980원 → 2,980원', spinach.includes('4,980원') && spinach.includes('2,980원'));
-      check('"시금치" → 카드결제 혜택가 1,980원', spinach.includes('1,980원'));
-      check('"시금치" → 1,000원 할인 카드 안내', spinach.includes('1,000원 할인') && spinach.includes('비씨카드 제외'));
-
-      const abaloneAnswer = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '전복 얼마야?'));
-      check('"전복" → 12,900원 → 5,900원', abaloneAnswer.includes('12,900원') && abaloneAnswer.includes('5,900원'));
-      check('"전복" → 최종가격 5,900원 · 1,900원 표기 없음', abaloneAnswer.includes('최종가격 5,900원') && !abaloneAnswer.includes('1,900원'));
-      check('"전복" → 12/17~12/20 한정 안내', abaloneAnswer.includes('12/17~12/20 한정'));
-
-      const salmon = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '연어 얼마예요?'));
-      check('"연어" → 10,900원 → 7,900원', salmon.includes('10,900원') && salmon.includes('7,900원'));
-      check('"연어" → 멤버십 혜택가 6,900원', salmon.includes('혜택가 6,900원'));
-
-      const chuck = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '척아이 얼마야?'));
-      check('"척아이" → 8,900원 → 6,900원', chuck.includes('8,900원') && chuck.includes('6,900원'));
-      check('"척아이" → 100g당 3,278원', chuck.includes('100g당 3,278원'));
+      // 품목을 콕 집은 질문 — 정가·행사가·멤버십 혜택가·기간
+      const potato = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '감자 얼마야?'));
+      check('"감자" → 4,980원 → 3,980원', potato.includes('4,980원') && potato.includes('3,980원'));
+      check('"감자" → 단독특가 안내', potato.includes('단독특가'));
+      check('"감자" → 행사 기간 2026.12.23 ~ 12.29', potato.includes('2026.12.23 ~ 12.29'));
 
       const berry = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '딸기 얼마야?'));
-      check('"딸기" → 행사매가 11,900원 · 최종혜택가 8,900원', berry.includes('11,900원') && berry.includes('8,900원'));
-      check('"딸기" → 3,000원 추가 할인', berry.includes('3,000원 추가 할인'));
-      check(
-        '"딸기" → 할인 카드 6종(삼성·신한·농협·롯데·팝·GS Pay) · 비씨카드 제외',
-        ['삼성', '신한', '농협', '롯데', '팝', 'GS Pay'].every((card) => berry.includes(card)) &&
-          berry.includes('비씨카드 제외'),
-      );
-      check('"딸기" → 옛 12,900원·단독행사가 표기 없음', !berry.includes('12,900원') && !berry.includes('단독행사가'));
-      check(
-        '"딸기" → 주말(12/19~12/20) 단 이틀간 행사카드 결제 시 최종혜택가 7,900원',
-        berry.includes('주말(12/19~12/20) 단 이틀간') && berry.includes('최종혜택가 7,900원'),
-      );
+      check('"딸기" → 16,900원 → 12,900원 · GS멤버십 혜택가 10,900원', berry.includes('16,900원') && berry.includes('12,900원') && berry.includes('10,900원'));
+      check('"딸기" → GS멤버십 적립 조건', berry.includes('GS멤버십 적립 시 혜택가 10,900원'));
+      check('"딸기" → 지난 전단 가격(11,900원·8,900원·7,900원) 표기 없음', !berry.includes('11,900원') && !berry.includes('8,900원') && !berry.includes('7,900원'));
 
-      const goguma = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '고구마 얼마야?'));
-      check('"고구마" → 6,900원 → 5,900원', goguma.includes('6,900원') && goguma.includes('5,900원'));
+      const blueberry = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '블루베리 얼마야?'));
+      check('"블루베리" → 11,900원 → 10,800원', blueberry.includes('11,900원') && blueberry.includes('10,800원'));
+
+      const apple = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '사과 얼마야?'));
+      check('"사과" → 8,900원 → 7,900원', apple.includes('8,900원') && apple.includes('7,900원'));
+
+      const chuck = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '척아이롤 얼마야?'));
+      check('"척아이롤" → 10,900원 → 8,900원 · 멤버십 7,900원', chuck.includes('10,900원') && chuck.includes('8,900원') && chuck.includes('7,900원'));
+
+      const brisket = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '부채살 얼마야?'));
+      check('"부채살" → 10,900원 → 8,900원 · 멤버십 7,900원', brisket.includes('10,900원') && brisket.includes('8,900원') && brisket.includes('7,900원'));
+
+      const porkBelly = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '삼겹살 얼마야?'));
+      check('"삼겹살" → 9,900원 → 7,900원', porkBelly.includes('9,900원') && porkBelly.includes('7,900원'));
+
+      const porkNeck = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '목심 얼마야?'));
+      check('"목심" → 9,900원 → 7,900원', porkNeck.includes('9,900원') && porkNeck.includes('7,900원'));
+
+      const squid = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '오징어 얼마야?'));
+      check('"오징어" → 12,370원 → 9,900원 · 멤버십 7,920원', squid.includes('12,370원') && squid.includes('9,900원') && squid.includes('7,920원'));
+
+      const salmon = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '연어 얼마예요?'));
+      check('"연어" → 16,900원 → 13,900원 · 멤버십 9,900원', salmon.includes('16,900원') && salmon.includes('13,900원') && salmon.includes('9,900원'));
+
+      const oyster = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '생굴 얼마야?'));
+      check('"생굴" → 9,400원 → 7,900원 · 멤버십 7,400원', oyster.includes('9,400원') && oyster.includes('7,900원') && oyster.includes('7,400원'));
 
       const itemList = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '행사 품목'));
-      check('"행사 품목" → 전체 목록', itemList.includes('품목 10개') && itemList.includes('생연어 필렛'));
+      check('"행사 품목" → 전체 목록', itemList.includes('품목 11개') && itemList.includes('생연어 필렛'));
 
       // AI 프롬프트 — 품목 전체의 가격·결제 조건이 근거로 들어가는지
       const prompt = buildSystemPrompt(ORIGINAL_DATA);
       check(
-        'AI 프롬프트에 10개 행사가',
+        'AI 프롬프트에 11개 행사가',
         items.every((item) => prompt.includes(item.salePrice)),
         items.filter((item) => !prompt.includes(item.salePrice)).map((item) => item.name).join(','),
       );
@@ -642,7 +640,7 @@ async function main() {
         items.every((item) => prompt.includes(item.condition)),
         items.filter((item) => !prompt.includes(item.condition)).map((item) => item.name).join(','),
       );
-      check('AI 프롬프트에 전복 한정 기간', prompt.includes('12/17~12/20 한정'));
+      check('AI 프롬프트에 12/23~12/29 행사 기간', prompt.includes('2026.12.23 ~ 12.29'));
     }
 
     // ------------------------- 실제 data: 사전예약 — 토스 페이스페이 한우 30% 할인 6종 (2026-12-22 갱신)
