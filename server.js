@@ -328,15 +328,14 @@ function reservationOffers(data) {
   return offers;
 }
 
-/** 손님이 특정 사전예약을 콕 집었으면(예: "한우", "토스", "화요") 그 묶음만 고른다. */
+/** 손님이 특정 사전예약을 콕 집었으면(예: "토요", "화요", "한우") 그 묶음만 고른다. */
 function selectReservationOffers(offers, utterance) {
   if (offers.length <= 1) return offers;
   const text = compact(utterance || '');
-  const mentionsTuesday = /화요/.test(text);
-  const mentionsHanwoo = /(한우|토스|페이스페이)/.test(text);
-  if (mentionsTuesday === mentionsHanwoo) return offers;
-  const pattern = mentionsTuesday ? /화요/ : /(한우|토스|페이스페이)/;
-  const picked = offers.filter((offer) => pattern.test(`${offer.shortTitle} ${offer.title}`));
+  const patterns = [/토요/, /화요/, /(한우|토스|페이스페이)/];
+  const mentioned = patterns.filter((pattern) => pattern.test(text));
+  if (mentioned.length !== 1) return offers;
+  const picked = offers.filter((offer) => mentioned[0].test(`${offer.shortTitle} ${offer.title}`));
   return picked.length ? picked : offers;
 }
 
@@ -762,8 +761,8 @@ function detectIntent(utterance) {
   if (!text) return 'greeting';
   if (/^(안녕|하이|헬로|반가|hi|hello|ㅎㅇ|어떻게|처음)/.test(text)) return 'greeting';
   if (/(품목|품목 ?목록|상품 ?목록|전체 ?(품목|상품)|행사 ?상품|뭐 ?팔|뭘 ?팔)/.test(text)) return 'items';
-  // 새 한우 사전예약·화요 사전예약처럼 행사 단어가 없어도 행사/할인 표현에 섞이지 않게 먼저 본다.
-  if (/(토스 ?페이스페이|한우|화요 ?사전 ?예약|화요 ?특가|화요 ?특별전)/.test(text)) return 'reservation';
+  // 토요·화요 사전예약처럼 행사 단어가 없어도 행사/할인 표현에 섞이지 않게 먼저 본다.
+  if (/(토스 ?페이스페이|한우|화요 ?사전 ?예약|화요 ?특가|화요 ?특별전|토요 ?사전 ?예약|토요 ?특가|토요 ?특별전)/.test(text)) return 'reservation';
   if (/(이번 ?주|금주|행사|이벤트|특가|할인|신메뉴|팝업|단독)/.test(text)) return 'event';
   if (/(사전 ?예약|예약|오픈 ?채팅|오픈톡|오픈카톡|줄 ?서|대기)/.test(text)) return 'reservation';
   if (/(영업|몇 ?시|오픈 ?시간|닫|마감|휴무|브레이크|쉬는 ?날)/.test(text)) return 'hours';
@@ -807,10 +806,18 @@ function matchFaq(data, utterance) {
 function buildLocalTemplate(data, utterance) {
   // 품목 이름을 콕 집은 질문은 가격·결제 조건을 정확히 답한다. ("삼겹살 얼마야?", "딸기 할인카드 뭐야?")
   const itemMatches = findEventItems(data, utterance);
-  if (itemMatches.length) return itemAnswerTemplate(data, itemMatches);
-
-  // 사전예약 상품 이름을 콕 집은 질문도 가격·수령일을 정확히 답한다. ("차돌박이 얼마야?")
+  // 사전예약 상품 이름을 콕 집은 질문도 가격·수령일을 정확히 답한다. ("차돌박이 얼마야?", "하남오징어 얼마야?")
   const productMatches = findReservationProducts(data, utterance);
+
+  // 행사 품목과 사전예약 상품이 짧은 이름을 함께 가질 때(예: 행사 '손질오징어'의 별칭 '오징어' vs 사전예약 '하남오징어')는
+  // 손님이 더 길게 정확히 부른 쪽을 고른다. 길이가 같으면 기존처럼 행사 품목을 먼저 답한다.
+  if (itemMatches.length && productMatches.length) {
+    const itemScore = itemMatches[0].score || 0;
+    const productScore = productMatches[0].score || 0;
+    if (productScore > itemScore) return reservationProductAnswerTemplate(data, productMatches);
+    return itemAnswerTemplate(data, itemMatches);
+  }
+  if (itemMatches.length) return itemAnswerTemplate(data, itemMatches);
   if (productMatches.length) return reservationProductAnswerTemplate(data, productMatches);
 
   const intent = detectIntent(utterance);

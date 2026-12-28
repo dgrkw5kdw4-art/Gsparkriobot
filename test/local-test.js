@@ -643,8 +643,8 @@ async function main() {
       check('AI 프롬프트에 12/23~12/29 행사 기간', prompt.includes('2026.12.23 ~ 12.29'));
     }
 
-    // ------------------------- 실제 data: 사전예약 — 토스 페이스페이 한우 30% 할인 6종 (2026-12-22 갱신)
-    section('15. 실제 사전예약 데이터 — 토스 페이스페이 한우 30% 할인 6종');
+    // ------------------------- 실제 data: 사전예약 — 토요 사전예약 6종 (2026.12.28~12.31 접수 · 2027.01.02 수령)
+    section('15. 실제 사전예약 데이터 — 토요 사전예약 6종 (1/2 토 수령)');
     {
       const reservation = ORIGINAL_DATA.reservation || {};
       const products = Array.isArray(reservation.products) ? reservation.products : [];
@@ -653,41 +653,31 @@ async function main() {
         : reservation.previous
           ? [reservation.previous]
           : [];
-      const lastPrevious = previousList[0] || {};
-      const lastPreviousProducts = Array.isArray(lastPrevious.products) ? lastPrevious.products : [];
-      const olderPrevious = previousList[1] || {};
-      const olderProducts = Array.isArray(olderPrevious.products) ? olderPrevious.products : [];
 
-      check(
-        '사전예약 제목 — 토스 페이스페이 30% 할인 한우',
-        /토스 페이스페이/.test(reservation.title || '') && /30%/.test(reservation.title || '') && /한우/.test(reservation.title || ''),
-        `title=${reservation.title}`,
-      );
+      check('사전예약 제목 — 토요 사전예약 6종 (1/2 토 수령)', reservation.title === '토요 사전예약 6종 (1/2 토 수령)', `title=${reservation.title}`);
+      check('사전예약 짧은 제목 — 토요 사전예약', reservation.shortTitle === '토요 사전예약', `shortTitle=${reservation.shortTitle}`);
       check('사전예약 상품 6종', products.length === 6, `products=${products.length}`);
       check(
-        '접수 마감 — 금요일 수령분 12.23(수) 오후 3시까지',
-        /12\.23\(수\)\s*오후 3시 마감\(금 수령\)/.test(reservation.orderPeriod || ''),
+        '접수 기간 2026.12.28(월) ~ 12.31(목) 오전까지',
+        reservation.orderPeriod === '2026.12.28(월) ~ 12.31(목) 오전까지',
         `period=${reservation.orderPeriod}`,
       );
-      check(
-        '접수 마감 — 토요일 수령분 12.24(목) 오후 3시까지',
-        /12\.24\(목\)\s*오후 3시 마감\(토 수령\)/.test(reservation.orderPeriod || ''),
-        `period=${reservation.orderPeriod}`,
-      );
-      check(
-        '수령일 12.25(금) · 12.26(토)',
-        /12\.25\(금\)/.test(reservation.pickupDate || '') && /12\.26\(토\)/.test(reservation.pickupDate || ''),
-        `pickup=${reservation.pickupDate}`,
-      );
+      check('수령일 2027.01.02(토)', reservation.pickupDate === '2027.01.02(토)', `pickup=${reservation.pickupDate}`);
       check('오픈채팅 URL 유지', reservation.openChatUrl === 'https://open.kakao.com/o/gNIVL5lh', `url=${reservation.openChatUrl}`);
       check('오픈채팅방 버튼 이름 유지', reservation.buttonLabel === '오픈채팅방 입장', `label=${reservation.buttonLabel}`);
       check('참여코드 0507 반영', JSON.stringify(reservation).includes('0507'));
       check(
-        '결제·참여 조건 — 토스 페이스페이 결제 시 · GS ALL 멤버십 연동 필수 · 1인 4팩 한정',
-        /토스 페이스페이 결제 시/.test(reservation.condition || '') &&
-          /GS ALL 멤버십 연동 필수/.test(reservation.condition || '') &&
-          /1인 4팩 한정/.test(reservation.condition || ''),
+        '조건 — 오픈채팅방을 통해서만 참여 가능 · 참여코드 0507 · 일부 품목 GS ALL 멤버십 적립 시',
+        /오픈채팅방을 통해서만 참여 가능/.test(reservation.condition || '') &&
+          /참여코드 0507/.test(reservation.condition || '') &&
+          /일부 품목 GS ALL 멤버십 적립 시/.test(reservation.condition || ''),
         `condition=${reservation.condition}`,
+      );
+      check(
+        '안내문 — 1/2(토) 수령 · 토요 특별전 · 오픈채팅방 전용(0507)',
+        reservation.description ===
+          '1/2(토) 수령! 오픈채팅방 회원님만을 위한 토요 특별전 · 오픈채팅방을 통해서만 참여 가능(참여코드 0507)',
+        `description=${reservation.description}`,
       );
       check(
         '오픈채팅방을 통해서만 참여 가능 안내',
@@ -695,78 +685,48 @@ async function main() {
           (Array.isArray(reservation.notice) ? reservation.notice : []).some((line) => /오픈채팅방을 통해서만/.test(line)),
       );
       check(
-        '상품마다 이름·할인가·정상가',
-        products.every((product) => product.name && /원/.test(product.price || '') && /원/.test(product.originalPrice || '')),
-        products
-          .filter((product) => !product.name || !/원/.test(product.price || '') || !/원/.test(product.originalPrice || ''))
-          .map((product) => product.name)
-          .join(','),
+        '진행 중인 추가 사전예약 없음(additional = [])',
+        Array.isArray(reservation.additional) && reservation.additional.length === 0,
+        `additional=${JSON.stringify(reservation.additional)?.slice(0, 80)}`,
       );
-      const priceTable = products
-        .map((product) => `${product.category}|${product.name}|${product.price}|${product.originalPrice}`)
-        .join('\n');
+      check(
+        '상품마다 이름·가격',
+        products.every((product) => product.name && /원/.test(product.price || '')),
+        products.filter((product) => !product.name || !/원/.test(product.price || '')).map((product) => product.name).join(','),
+      );
+      const priceTable = products.map((product) => `${product.category}|${product.name}|${product.price}`).join('\n');
       const expectedTable = [
-        '축산|우월한우 등심 1++등급 (200g)|27,930원|39,900원',
-        '축산|우월한우 등심구이 1등급 (300g)|29,330원|41,900원',
-        '축산|우월한우 등심리테일팩 2등급 (500g)|34,930원|49,900원',
-        '축산|우월한우 불고기 1등급 (300g)|15,330원|21,900원',
-        '축산|우월한우 국거리 1등급 (300g)|14,630원|20,900원',
-        '축산|우월한우 덩어리양지국거리 1등급 (300g)|20,930원|29,900원',
+        '수산|하남오징어(보통매운맛) (350g)|6,380원 (GS ALL 멤버십 적립 시)',
+        '축산|오늘저녁은? 소불고기 (450g)|7,900원 (GS ALL 멤버십 적립 시)',
+        '축산|한돈 항정살 구이용 (300g)|14,900원 (GS ALL 멤버십 적립 시)',
+        '축산|한돈 등갈비 구이용 (600g)|14,900원 (GS ALL 멤버십 적립 시)',
+        '축산|보리먹인 냉장목살 (500g)|7,900원',
+        '축산|보리먹인 냉장삼겹살 (500g)|7,900원',
       ].join('\n');
-      check('전단 6종 이름·할인가·정상가 일치', priceTable === expectedTable, priceTable);
-      const toNumber = (value) => Number(String(value).replace(/[^0-9]/g, ''));
+      check('전단 6종 이름·가격·순서 일치', priceTable === expectedTable, priceTable);
       check(
-        '6종 모두 정상가에서 정확히 30% 할인',
-        products.every((product) => Math.round(toNumber(product.originalPrice) * 0.7) === toNumber(product.price)),
-        products.map((product) => `${product.name}:${toNumber(product.originalPrice) * 0.7}/${toNumber(product.price)}`).join(', '),
-      );
-
-      check('지난 회차(12/15~12/20·12/22 수령) 6종 기록 보존', lastPreviousProducts.length === 6, `previous=${lastPreviousProducts.length}`);
-      check(
-        '지난 회차 접수·수령일 기록',
-        /12\.15/.test(lastPrevious.orderPeriod || '') &&
-          /12\.20/.test(lastPrevious.orderPeriod || '') &&
-          /12\.22/.test(lastPrevious.pickupDate || ''),
-        `${lastPrevious.orderPeriod} / ${lastPrevious.pickupDate}`,
+        '앞 4종은 GS ALL 멤버십 적립 시 가격, 뒤 2종은 조건 표기 없는 7,900원',
+        products.slice(0, 4).every((product) => /GS ALL 멤버십 적립 시/.test(product.price || '')) &&
+          products.slice(4).every((product) => product.price === '7,900원'),
       );
       check(
-        '지난 회차 상품명 기록(샤인머스켓·한라봉 등)',
-        lastPreviousProducts.some((product) => /샤인머스켓/.test(product.name || '')) &&
-          lastPreviousProducts.some((product) => /한라봉/.test(product.name || '')),
-      );
-      check('더 이전 회차(12/02~12/06·12/08 수령) 4종 기록 보존', olderProducts.length === 4, `previous=${olderProducts.length}`);
-      check(
-        '더 이전 회차 접수·수령일 기록',
-        /12\.02/.test(olderPrevious.orderPeriod || '') &&
-          /12\.06/.test(olderPrevious.orderPeriod || '') &&
-          /12\.08/.test(olderPrevious.pickupDate || ''),
-        `${olderPrevious.orderPeriod} / ${olderPrevious.pickupDate}`,
-      );
-      check(
-        '이번 회차 접수·수령 안내(12월 23일·12월 24일·12월 25일·12월 26일)',
-        (Array.isArray(reservation.notice) ? reservation.notice : []).some(
-          (line) =>
-            /12월 23일\(수\) 오후 3시/.test(line) &&
-            /12월 24일\(목\) 오후 3시/.test(line) &&
-            /12월 25일/.test(line) &&
-            /12월 26일/.test(line),
-        ),
-      );
-      check(
-        '정상가 안내',
-        (Array.isArray(reservation.notice) ? reservation.notice : []).some((line) => /정상가/.test(line) && /39,900원/.test(line)),
+        '상품마다 검색용 별칭(aliases) 2개 이상',
+        products.every((product) => Array.isArray(product.aliases) && product.aliases.length >= 2),
+        products.filter((product) => !Array.isArray(product.aliases) || product.aliases.length < 2).map((product) => product.name).join(','),
       );
 
       const template = buildLocalTemplate(ORIGINAL_DATA, '사전예약');
-      const card = template.outputs.find((output) => output.textCard)?.textCard;
+      const cards = template.outputs.filter((output) => output.textCard).map((output) => output.textCard);
+      const card = cards[0];
       const description = card?.description || '';
       check('사전예약 카드 존재', Boolean(card));
+      check('사전예약 응답은 카드 1장 + 안내 1개(2 outputs)', template.outputs.length === 2 && cards.length === 1, `outputs=${template.outputs.length} cards=${cards.length}`);
       check('사전예약 카드 제목 50자 이내', (card?.title || '').length <= 50, `len=${(card?.title || '').length}`);
       check('사전예약 카드 설명 400자 이내', description.length <= 400, `len=${description.length}`);
       check('사전예약 카드 잘리지 않음', !description.includes('…'));
       check(
-        '카드에 접수 마감·수령 일정',
-        description.includes('12.23') && description.includes('12.24') && description.includes('12.25') && description.includes('12.26'),
+        '카드에 접수·수령 일정',
+        description.includes('2026.12.28(월) ~ 12.31(목) 오전까지') && description.includes('2027.01.02(토)'),
       );
       check(
         '카드에 6종 상품명',
@@ -774,17 +734,14 @@ async function main() {
         products.filter((product) => !description.includes(product.name)).map((product) => product.name).join(','),
       );
       check(
-        '카드에 6종 할인가',
-        ['27,930원', '29,330원', '34,930원', '15,330원', '14,630원', '20,930원'].every((price) => description.includes(price)),
+        '카드에 6종 가격',
+        ['6,380원', '7,900원', '14,900원'].every((price) => description.includes(price)) &&
+          (description.match(/GS ALL 멤버십 적립 시/g) || []).length >= 4,
       );
-      check(
-        '카드에 결제·참여 조건',
-        description.includes('토스 페이스페이') && description.includes('GS ALL 멤버십 연동 필수') && description.includes('1인 4팩 한정'),
-      );
-      check('카드에 참여코드 0507', description.includes('0507'));
+      check('카드에 참여코드 0507·오픈채팅방 전용', description.includes('0507') && /오픈채팅방을 통해서만/.test(description));
       check(
         '카드에 지난 회차 상품 없음',
-        !description.includes('샤인머스켓') && !description.includes('한라봉') && !description.includes('차돌박이'),
+        !description.includes('우월한우') && !description.includes('훈제오리') && !description.includes('샤인머스켓') && !description.includes('한라봉'),
       );
       check(
         '오픈채팅방 링크 버튼',
@@ -794,7 +751,7 @@ async function main() {
       const guideText = template.outputs.find((output) => output.simpleText)?.simpleText?.text || '';
       check(
         '예약 방법·유의사항 말풍선',
-        guideText.includes('오픈채팅방에 입장') && guideText.includes('12월 23일(수) 오후 3시') && guideText.includes('12월 24일(목) 오후 3시'),
+        guideText.includes('[토요 사전예약] 예약 방법') && guideText.includes('오픈채팅방에 입장') && guideText.includes('2026.12.28(월)~12.31(목) 오전까지'),
       );
       check('말풍선에 참여코드 0507', guideText.includes('0507'));
       check('말풍선 950자 이내', guideText.length <= 950, `len=${guideText.length}`);
@@ -809,78 +766,79 @@ async function main() {
         'AI 프롬프트에 접수·수령 일정',
         prompt.includes(reservation.orderPeriod) && prompt.includes(reservation.pickupDate),
       );
-      check('AI 프롬프트에 결제·참여 조건', prompt.includes(reservation.condition));
+      check('AI 프롬프트에 참여 조건', prompt.includes(reservation.condition));
       check('AI 프롬프트에 참여코드 0507', prompt.includes('0507'));
-      check('AI 프롬프트에 지난 회차 사전예약 상품 미포함', !prompt.includes('샤인머스켓') && !prompt.includes('차돌박이'));
+      check(
+        'AI 프롬프트에 지난 회차 사전예약 상품 미포함',
+        !prompt.includes('우월한우') && !prompt.includes('훈제오리') && !prompt.includes('샤인머스켓') && !prompt.includes('차돌박이'),
+      );
 
-      // 상품 이름을 콕 집은 질문 — 할인가·정상가·조건·일정을 정확히 안내한다
+      // 상품 이름을 콕 집은 질문 — 사전예약가·조건·일정을 정확히 안내한다
       const productCases = [
-        ['등심 1++등급 얼마야?', '27,930원', '39,900원'],
-        ['등심구이 얼마야?', '29,330원', '41,900원'],
-        ['등심리테일팩 얼마야?', '34,930원', '49,900원'],
-        ['불고기 얼마야?', '15,330원', '21,900원'],
-        ['국거리 얼마야?', '14,630원', '20,900원'],
-        ['덩어리양지 얼마야?', '20,930원', '29,900원'],
+        ['하남오징어 얼마야?', '하남오징어(보통매운맛) (350g)', '6,380원'],
+        ['소불고기 얼마야?', '오늘저녁은? 소불고기 (450g)', '7,900원'],
+        ['항정살 얼마야?', '한돈 항정살 구이용 (300g)', '14,900원'],
+        ['등갈비 얼마야?', '한돈 등갈비 구이용 (600g)', '14,900원'],
+        ['냉장목살 얼마야?', '보리먹인 냉장목살 (500g)', '7,900원'],
+        ['냉장삼겹살 얼마야?', '보리먹인 냉장삼겹살 (500g)', '7,900원'],
       ];
-      for (const [utterance, price, originalPrice] of productCases) {
+      for (const [utterance, name, price] of productCases) {
         const answer = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, utterance));
         check(
-          `"${utterance}" → ${price} (정상가 ${originalPrice})`,
-          answer.includes(price) && answer.includes(originalPrice) && answer.includes('12.25') && answer.includes('토스 페이스페이'),
+          `"${utterance}" → ${name} ${price} · 12.28 접수 · 1.02 수령 · 0507`,
+          answer.includes(name) &&
+            answer.includes(price) &&
+            answer.includes('2026.12.28') &&
+            answer.includes('2027.01.02') &&
+            answer.includes('0507') &&
+            answer.includes('오픈채팅방을 통해서만'),
+          answer.slice(0, 220),
         );
       }
-      const membership = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '등심 1++등급 얼마야?'));
-      check('"등심 1++등급" → GS ALL 멤버십 연동 필수', membership.includes('GS ALL 멤버십 연동 필수'));
-      check('"등심 1++등급" → 1인 4팩 한정', membership.includes('1인 4팩 한정'));
+      const squidPre = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '하남오징어 얼마야?'));
+      check('"하남오징어" → 행사 손질오징어(9,900원)가 아니라 사전예약 하남오징어(6,380원)', squidPre.includes('6,380원') && !squidPre.includes('손질오징어') && !squidPre.includes('9,900원'));
+      const squidEvent = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '오징어 얼마야?'));
+      check('"오징어" → 기존 행사 손질오징어 안내 유지', squidEvent.includes('손질오징어') && squidEvent.includes('9,900원'));
+      const bellyPre = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '냉장삼겹살 얼마야?'));
+      check('"냉장삼겹살" → 사전예약 보리먹인 냉장삼겹살(7,900원)', bellyPre.includes('보리먹인 냉장삼겹살') && bellyPre.includes('7,900원') && !bellyPre.includes('허브 먹은'));
+      const bellyEvent = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '삼겹살 얼마야?'));
+      check('"삼겹살" → 기존 행사 허브 먹은 돼지 삼겹살 안내 유지', bellyEvent.includes('허브 먹은 돼지 삼겹살') && bellyEvent.includes('9,900원'));
 
-      // 토스 페이스페이·한우 질문은 사전예약 카드로 응답
-      const toss = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '토스 페이스페이'));
-      check('"토스 페이스페이" → 사전예약 카드', toss.includes('토스 페이스페이') && toss.includes('0507') && toss.includes('27,930원'));
-      const hanwoo = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '한우 얼마야?'));
-      check('"한우" → 사전예약 카드', hanwoo.includes('우월한우 등심 1++등급') && hanwoo.includes('0507'));
+      // 토요 사전예약 질문은 사전예약 카드로 응답한다
+      const saturday = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '토요 사전예약'));
+      check('"토요 사전예약" → 사전예약 카드', saturday.includes('토요 사전예약 6종') && saturday.includes('0507') && saturday.includes('6,380원'));
 
-      // 상품 이름을 콕 집어도 끝난 회차 상품 가격을 안내하지 않는다
+      // 끝난 회차 상품은 가격을 안내하지 않는다
       const shine = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '샤인머스켓 사전예약 얼마야?'));
       check('"샤인머스켓" → 옛 사전예약 상품 안내 안 함', !shine.includes('샤인머스켓') && !shine.includes('한라봉'));
-      check('"샤인머스켓" → 이번 회차 사전예약 카드로 응답', shine.includes('토스 페이스페이') && shine.includes('0507'));
+      check('"샤인머스켓" → 이번 회차 사전예약 카드로 응답', shine.includes('토요 사전예약 6종') && shine.includes('0507'));
+      const oldHanwoo = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '우월한우 등심 얼마야?'));
+      check('"우월한우 등심" → 끝난 한우 가격(27,930원) 안내 안 함', !oldHanwoo.includes('우월한우') && !oldHanwoo.includes('27,930원'));
 
       const sorry = buildLocalTemplate(ORIGINAL_DATA, '불편을 드려 사과드립니다');
       check('사과(사죄) 표현을 품목으로 오인하지 않음', sorry === null);
     }
 
-    // ------------------------- 실제 data: 화요 사전예약 6종 (2026.12.22~12.27 접수 · 12.29 수령)
-    section('15-2. 실제 화요 사전예약 데이터 — 화요 사전예약 6종 (12/22~12/27 접수 · 12/29 수령)');
+    // ------------------------- 실제 data: previous — 지난 사전예약 4회차(최신순 보존)
+    section('15-2. 지난 사전예약 기록(previous) — 화요·한우·12/22·12/08 최신순 보존');
     {
       const reservation = ORIGINAL_DATA.reservation || {};
-      const additional = Array.isArray(reservation.additional) ? reservation.additional : [];
-      const tuesday = additional.find((offer) => /화요/.test(offer?.title || '')) || {};
-      const tuesdayProducts = Array.isArray(tuesday.products) ? tuesday.products : [];
-      const hanwoo = reservation;
+      const previous = Array.isArray(reservation.previous) ? reservation.previous : [];
+      const [pTuesday, pHanwoo, p1222, p1208] = previous;
+      const tuesdayProducts = Array.isArray(pTuesday?.products) ? pTuesday.products : [];
+      const hanwooProducts = Array.isArray(pHanwoo?.products) ? pHanwoo.products : [];
+      const olderProducts = Array.isArray(p1222?.products) ? p1222.products : [];
+      const oldestProducts = Array.isArray(p1208?.products) ? p1208.products : [];
 
+      check('previous 기록 4회차(최신순)', previous.length === 4, `previous=${previous.length}`);
       check(
-        '사전예약 추가 묶음 1건(화요 사전예약)',
-        additional.length === 1 && /화요/.test(tuesday.title || ''),
-        `additional=${additional.length} title=${tuesday.title}`,
+        '[0] 화요 사전예약 6종 (접수 12/22~27 · 수령 12/29)',
+        /화요 사전예약/.test(pTuesday?.title || '') &&
+          pTuesday?.orderPeriod === '2026.12.22(화) ~ 12.27(일)' &&
+          pTuesday?.pickupDate === '2026.12.29(화)',
+        `${pTuesday?.title} / ${pTuesday?.orderPeriod} / ${pTuesday?.pickupDate}`,
       );
-      check('화요 사전예약 제목', tuesday.title === '화요 사전예약 6종 (12/29 수령)', `title=${tuesday.title}`);
-      check('화요 사전예약 접수일 2026.12.22(화) ~ 12.27(일)', tuesday.orderPeriod === '2026.12.22(화) ~ 12.27(일)', `orderPeriod=${tuesday.orderPeriod}`);
-      check('화요 사전예약 수령일 2026.12.29(화)', tuesday.pickupDate === '2026.12.29(화)', `pickupDate=${tuesday.pickupDate}`);
-      check(
-        '화요 사전예약 오픈채팅방 전용(참여코드 0507)',
-        /오픈채팅방을 통해서만/.test(tuesday.condition || '') &&
-          /오픈채팅방을 통해서만/.test(tuesday.description || '') &&
-          (Array.isArray(tuesday.notice) ? tuesday.notice : []).some((line) => /오픈채팅방을 통해서만/.test(line)) &&
-          JSON.stringify(tuesday).includes('0507'),
-      );
-      check('화요 사전예약 상품 6종', tuesdayProducts.length === 6, `products=${tuesdayProducts.length}`);
-      check(
-        '화요 사전예약 상품 이름 중복 없음',
-        new Set(tuesdayProducts.map((product) => product.name)).size === tuesdayProducts.length,
-      );
-      check(
-        '화요 사전예약 상품마다 이름·가격',
-        tuesdayProducts.every((product) => product.name && /원/.test(product.price || '')),
-      );
+      check('화요 사전예약 상품 6종 기록', tuesdayProducts.length === 6, `products=${tuesdayProducts.length}`);
       const tuesdayTable = tuesdayProducts.map((product) => `${product.category}|${product.name}|${product.price}`).join('\n');
       const expectedTuesdayTable = [
         '축산|사조원)나주배로숙성한훈제오리 (2개)|12,000원',
@@ -890,129 +848,80 @@ async function main() {
         '과일|제주감귤(5kg/박스)(L)|9,900원',
         '과일|칠레)달콤한체리 (300g/팩)|8,800원',
       ].join('\n');
-      check('화요 사전예약 6종 이름·가격 일치', tuesdayTable === expectedTuesdayTable, tuesdayTable);
-      check(
-        '기존 한우 사전예약 6종 그대로 유지',
-        Array.isArray(hanwoo.products) &&
-          hanwoo.products.length === 6 &&
-          hanwoo.products.some((product) => /우월한우 등심 1\+\+등급/.test(product.name)) &&
-          hanwoo.title === 'GS더프레시 잠실파크리오점 x 토스 페이스페이 30% 할인 한우 사전예약',
-      );
-      check('지난 회차 previous 기록 2회 그대로 보존', Array.isArray(reservation.previous) && reservation.previous.length === 2, `previous=${reservation.previous?.length}`);
-
-      // "사전예약" — 한우 카드 + 화요 카드 + 안내 말풍선
-      const template = buildLocalTemplate(ORIGINAL_DATA, '사전예약');
-      const cards = template.outputs.filter((output) => output.textCard).map((output) => output.textCard);
-      const hanwooCard = cards.find((card) => /토스 페이스페이|한우/.test(card.title || '')) || {};
-      const tuesdayCard = cards.find((card) => /화요/.test(card.title || '')) || {};
-      const guideText = template.outputs.find((output) => output.simpleText)?.simpleText?.text || '';
+      check('화요 사전예약 6종 이름·가격 기록 일치', tuesdayTable === expectedTuesdayTable, tuesdayTable);
 
       check(
-        '사전예약 응답은 카드 2장 + 안내 1개(최대 3 outputs)',
-        template.outputs.length === 3 && cards.length === 2,
-        `outputs=${template.outputs.length} cards=${cards.length}`,
+        '[1] 토스 페이스페이 30% 할인 한우 6종 (접수 12/23~24 15시 · 수령 12/25~26)',
+        /토스 페이스페이/.test(pHanwoo?.title || '') &&
+          /한우/.test(pHanwoo?.title || '') &&
+          /12\.23\(수\)\s*오후 3시 마감\(금 수령\)/.test(pHanwoo?.orderPeriod || '') &&
+          /12\.24\(목\)\s*오후 3시 마감\(토 수령\)/.test(pHanwoo?.orderPeriod || '') &&
+          /12\.25\(금\)/.test(pHanwoo?.pickupDate || '') &&
+          /12\.26\(토\)/.test(pHanwoo?.pickupDate || ''),
+        `${pHanwoo?.orderPeriod} / ${pHanwoo?.pickupDate}`,
       );
-      check('한우 카드 유지', /토스 페이스페이/.test(hanwooCard.title || '') && /27,930원/.test(hanwooCard.description || ''));
-      check('화요 사전예약 카드 존재', Boolean(tuesdayCard.title));
-      check('화요 카드 제목 50자 이내', (tuesdayCard.title || '').length <= 50, `len=${(tuesdayCard.title || '').length}`);
-      check('화요 카드 설명 400자 이내', (tuesdayCard.description || '').length <= 400, `len=${(tuesdayCard.description || '').length}`);
-      check('화요 카드 설명 잘리지 않음', !(tuesdayCard.description || '').includes('…'));
-      check(
-        '화요 카드에 접수·수령 일정',
-        ['2026.12.22(화) ~ 12.27(일)', '2026.12.29(화)'].every((value) => (tuesdayCard.description || '').includes(value)),
-      );
-      check(
-        '화요 카드에 6종 상품명',
-        tuesdayProducts.every((product) => (tuesdayCard.description || '').includes(product.name)),
-        tuesdayProducts.filter((product) => !(tuesdayCard.description || '').includes(product.name)).map((product) => product.name).join(','),
-      );
-      check(
-        '화요 카드에 6종 가격',
-        ['12,000원', '9,000원', '9,900원', '8,800원'].every((price) => (tuesdayCard.description || '').includes(price)),
-      );
-      check(
-        '화요 카드에 참여코드 0507·오픈채팅방 전용',
-        /0507/.test(tuesdayCard.description || '') && /오픈채팅방을 통해서만/.test(tuesdayCard.description || ''),
-      );
-      check(
-        '화요 카드 링크 버튼',
-        tuesdayCard.buttons?.some((button) => button.action === 'webLink' && button.webLinkUrl === reservation.openChatUrl),
-      );
-      check('화요 카드에 지난 회차 상품 없음', !(tuesdayCard.description || '').includes('샤인머스켓') && !(tuesdayCard.description || '').includes('한라봉'));
-      check('안내 말풍선 950자 이내(잘리지 않음)', guideText.length <= 950 && !guideText.includes('…'), `len=${guideText.length}`);
-      check(
-        '안내 말풍선에 한우·화요 예약 방법 모두 포함',
-        guideText.includes('[토스 페이스페이 한우 사전예약] 예약 방법') && guideText.includes('[화요 사전예약] 예약 방법'),
-      );
-      check(
-        '안내 말풍선에 화요 접수·수령 일정',
-        guideText.includes('접수 2026.12.22(화)~12.27(일), 수령 2026.12.29(화)') &&
-          guideText.includes('접수 2026.12.22(화) ~ 12.27(일) · 수령 2026.12.29(화)'),
-      );
-      check('안내 말풍선에 화요 참여코드 0507 포함', (guideText.match(/0507/g) || []).length >= 4, `count=${(guideText.match(/0507/g) || []).length}`);
+      check('한우 사전예약 상품 6종 기록', hanwooProducts.length === 6, `products=${hanwooProducts.length}`);
+      const hanwooTable = hanwooProducts
+        .map((product) => `${product.category}|${product.name}|${product.price}|${product.originalPrice}`)
+        .join('\n');
+      const expectedHanwooTable = [
+        '축산|우월한우 등심 1++등급 (200g)|27,930원|39,900원',
+        '축산|우월한우 등심구이 1등급 (300g)|29,330원|41,900원',
+        '축산|우월한우 등심리테일팩 2등급 (500g)|34,930원|49,900원',
+        '축산|우월한우 불고기 1등급 (300g)|15,330원|21,900원',
+        '축산|우월한우 국거리 1등급 (300g)|14,630원|20,900원',
+        '축산|우월한우 덩어리양지국거리 1등급 (300g)|20,930원|29,900원',
+      ].join('\n');
+      check('한우 6종 이름·할인가·정상가 기록 일치', hanwooTable === expectedHanwooTable, hanwooTable);
 
-      // 화요 사전예약 상품을 콕 집은 질문 — 가격·수령일·참여 방법을 정확히 안내한다
-      const tuesdayCases = [
-        ['훈제오리 얼마야?', '사조원)나주배로숙성한훈제오리 (2개)', '12,000원'],
-        ['빵또아 얼마야?', '빙그레)부드러운빵또아 180ml (10개)', '9,000원'],
-        ['샤오롱바오 얼마야?', '동원)샤오롱바오 510g (2개)', '9,900원'],
-        ['땅콩믹스 얼마야?', 'HBAF)추억의땅콩믹스 300g (3봉)', '9,000원'],
-        ['제주감귤 얼마야?', '제주감귤(5kg/박스)(L)', '9,900원'],
-        ['체리 얼마야?', '칠레)달콤한체리 (300g/팩)', '8,800원'],
-      ];
-      for (const [utterance, name, price] of tuesdayCases) {
-        const answer = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, utterance));
-        check(
-          `"${utterance}" → ${name} ${price} · 12.29 수령 · 0507`,
-          answer.includes(name) &&
-            answer.includes(price) &&
-            answer.includes('2026.12.22') &&
-            answer.includes('12.29') &&
-            answer.includes('0507') &&
-            answer.includes('오픈채팅방을 통해서만'),
-          answer.slice(0, 220),
-        );
-        check(`"${utterance}" → 한우 조건(토스 페이스페이) 미포함`, !answer.includes('토스 페이스페이'));
-      }
+      check(
+        '[2] 12/15~12/20 접수·12/22 수령 6종 기록 보존',
+        /12\.15/.test(p1222?.orderPeriod || '') &&
+          /12\.20/.test(p1222?.orderPeriod || '') &&
+          /12\.22/.test(p1222?.pickupDate || '') &&
+          olderProducts.length === 6 &&
+          olderProducts.some((product) => /샤인머스켓/.test(product.name || '')) &&
+          olderProducts.some((product) => /한라봉/.test(product.name || '')),
+        `${p1222?.orderPeriod} / ${p1222?.pickupDate} / products=${olderProducts.length}`,
+      );
+      check(
+        '[3] 12/02~12/06 접수·12/08 수령 4종 기록 보존',
+        /12\.02/.test(p1208?.orderPeriod || '') &&
+          /12\.06/.test(p1208?.orderPeriod || '') &&
+          /12\.08/.test(p1208?.pickupDate || '') &&
+          oldestProducts.length === 4,
+        `${p1208?.orderPeriod} / ${p1208?.pickupDate} / products=${oldestProducts.length}`,
+      );
 
-      // 특정 사전예약을 콕 집으면 그 카드만 보여 준다
+      // 끝난 사전예약을 콕 집어도 지금 진행 중인 토요 사전예약만 안내한다
       const onlyTuesday = buildLocalTemplate(ORIGINAL_DATA, '화요 사전예약');
       const onlyTuesdayCards = onlyTuesday.outputs.filter((output) => output.textCard).map((output) => output.textCard);
       check(
-        '"화요 사전예약" → 화요 카드 1장만',
-        onlyTuesdayCards.length === 1 && /화요/.test(onlyTuesdayCards[0].title || ''),
+        '"화요 사전예약" → 끝난 화요 상품 대신 토요 사전예약 카드 1장',
+        onlyTuesdayCards.length === 1 && /토요 사전예약/.test(onlyTuesdayCards[0].title || ''),
         onlyTuesdayCards.map((card) => card.title).join(' / '),
       );
-      check('"화요 사전예약" → 한우 상품 미포함', !JSON.stringify(onlyTuesday).includes('우월한우'));
+      check('"화요 사전예약" → 훈제오리 등 지난 상품 미포함', !JSON.stringify(onlyTuesday).includes('훈제오리'));
 
       const onlyHanwoo = buildLocalTemplate(ORIGINAL_DATA, '한우 사전예약');
       const onlyHanwooCards = onlyHanwoo.outputs.filter((output) => output.textCard).map((output) => output.textCard);
       check(
-        '"한우 사전예약" → 한우 카드 1장만',
-        onlyHanwooCards.length === 1 && /토스 페이스페이/.test(onlyHanwooCards[0].title || ''),
+        '"한우 사전예약" → 끝난 한우 상품 대신 토요 사전예약 카드 1장',
+        onlyHanwooCards.length === 1 && /토요 사전예약/.test(onlyHanwooCards[0].title || ''),
         onlyHanwooCards.map((card) => card.title).join(' / '),
       );
-      check('"한우 사전예약" → 화요 상품 미포함', !JSON.stringify(onlyHanwoo).includes('훈제오리'));
+      check('"한우 사전예약" → 우월한우 상품 미포함', !JSON.stringify(onlyHanwoo).includes('우월한우'));
 
-      // AI 프롬프트 — 화요 6종도 근거로 들어가고, 한우 6종은 그대로
       const prompt = buildSystemPrompt(ORIGINAL_DATA);
       check(
-        'AI 프롬프트에 화요 6종 상품',
-        tuesdayProducts.every((product) => prompt.includes(product.name)),
-        tuesdayProducts.filter((product) => !prompt.includes(product.name)).map((product) => product.name).join(','),
-      );
-      check('AI 프롬프트에 화요 접수·수령 일정', prompt.includes(tuesday.orderPeriod) && prompt.includes(tuesday.pickupDate));
-      check(
-        'AI 프롬프트에 화요 참여 조건(오픈채팅방 전용·0507)',
-        /오픈채팅방을 통해서만/.test(prompt) && prompt.includes('0507'),
+        'AI 프롬프트에 지난 회차 사전예약 상품 미포함',
+        !prompt.includes('샤인머스켓') && !prompt.includes('차돌박이') && !prompt.includes('프레지덩') && !prompt.includes('훈제오리') && !prompt.includes('우월한우'),
       );
       check(
-        'AI 프롬프트에 한우 사전예약도 그대로',
-        prompt.includes(hanwoo.orderPeriod) && prompt.includes('우월한우 등심 1++등급 (200g)'),
-      );
-      check(
-        'AI 프롬프트에 지난 회차 사전예약 상품 미포함(화요 추가 후에도)',
-        !prompt.includes('샤인머스켓') && !prompt.includes('차돌박이') && !prompt.includes('프레지덩'),
+        'AI 프롬프트에 토요 사전예약 6종 포함',
+        ['하남오징어(보통매운맛) (350g)', '오늘저녁은? 소불고기 (450g)', '한돈 항정살 구이용 (300g)', '한돈 등갈비 구이용 (600g)', '보리먹인 냉장목살 (500g)', '보리먹인 냉장삼겹살 (500g)'].every(
+          (name) => prompt.includes(name),
+        ),
       );
     }
 
