@@ -505,6 +505,13 @@ async function main() {
         `summary=${event.summary}`,
       );
       check('GSPay/팝카드 결제 조건', /GSPay\/팝카드/.test(event.payment?.card || ''), `card=${event.payment?.card}`);
+      check(
+        '딸기 결제 조건 — 삼성/신한/농협/롯데/팝/GS Pay 결제 시 (bc카드 제외)',
+        /삼성\/신한\/농협\/롯데\/팝\/GS Pay 결제 시/.test(event.payment?.card || '') &&
+          /bc카드 제외/.test(event.payment?.card || '') &&
+          (event.perks || []).some((perk) => /삼성\/신한\/농협\/롯데\/팝\/GS Pay 결제 시/.test(perk) && /bc카드 제외/.test(perk)),
+        `card=${event.payment?.card}`,
+      );
       check('GS ALL 멤버십 적립 조건', /GS ALL 멤버십/.test(event.payment?.membership || ''), `membership=${event.payment?.membership}`);
       check(
         '유의사항 조기품절·장바구니 증정',
@@ -558,7 +565,7 @@ async function main() {
         '국산 안동사과|2kg/봉|11,900원|8,900원|GSPay/팝카드 결제 시||',
         '농가돕기 큰사과|8개|15,760원|9,900원|GSPay/팝카드 결제 시||',
         '제주감귤|3kg/박스|12,900원|11,800원|행사 특가||',
-        '국산 신선특별시) 특별한 딸기|500g/팩|12,900원|10,900원|GSPay/팝카드 결제 시||',
+        '국산 신선특별시) 특별한 딸기|500g/팩|12,900원|10,900원|삼성/신한/농협/롯데/팝/GS Pay 결제 시 (bc카드 제외)||',
         '한돈 삼겹살 구이용|500g|15,400원|11,000원|GSPay/팝카드 결제 시||',
         '한돈 오겹살 구이용|500g|15,400원|11,000원|GSPay/팝카드 결제 시||',
         '한돈 목심 구이용|500g|15,400원|11,000원|GSPay/팝카드 결제 시||',
@@ -599,6 +606,10 @@ async function main() {
         items.filter((item) => !listText.includes(item.salePrice)).map((item) => item.name).join(','),
       );
       check('품목 말풍선에 결제 조건', listText.includes('GSPay/팝카드 결제 시') && listText.includes('GS ALL 멤버십 적립 시'));
+      check(
+        '품목 말풍선에 딸기 결제 조건(bc카드 제외)',
+        listText.includes('삼성/신한/농협/롯데/팝/GS Pay 결제 시 (bc카드 제외)'),
+      );
       check('품목 말풍선에 장바구니 증정 안내', listText.includes('장바구니 증정') && listText.includes('3만원'));
       check('품목 말풍선 잘리지 않음', !listText.includes('…'));
 
@@ -622,7 +633,11 @@ async function main() {
 
       const berry = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '딸기 얼마야?'));
       check('"딸기" → 12,900원 → 10,900원', berry.includes('12,900원') && berry.includes('10,900원'));
-      check('"딸기" → GSPay/팝카드 결제 시', berry.includes('GSPay/팝카드 결제 시'));
+      check(
+        '"딸기" → 삼성/신한/농협/롯데/팝/GS Pay 결제 시 (bc카드 제외)',
+        berry.includes('삼성/신한/농협/롯데/팝/GS Pay 결제 시 (bc카드 제외)'),
+      );
+      check('"딸기" → 옛 GSPay/팝카드 결제 조건 표기 없음', !berry.includes('GSPay/팝카드 결제 시'));
       check('"딸기" → 지난 전단 가격(16,900원) 표기 없음', !berry.includes('16,900원'));
 
       const porkBelly = JSON.stringify(buildLocalTemplate(ORIGINAL_DATA, '삼겹살 얼마야?'));
